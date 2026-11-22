@@ -22,7 +22,7 @@ namespace TiaPortalSourceBridge.Simulation
     internal sealed class AdvancedRuntime : ISimulationRuntime
     {
         private readonly Assembly assembly;
-        private readonly Type manager, instanceType;
+        private readonly Type manager, instanceType, ioAreaType;
         public string ApiPath { get; private set; }
         internal string ApiVersion { get { return assembly.GetName().Version.ToString(); } }
         internal static string ManagerPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFilesX86), "Siemens", "PLCSIMADV", "Siemens.Simatic.Simulation.Runtime.Manager.exe"); } }
@@ -61,8 +61,13 @@ namespace TiaPortalSourceBridge.Simulation
             ApiPath = path; assembly = sdk;
             manager = assembly.GetType("Siemens.Simatic.Simulation.Runtime.SimulationRuntimeManager", true);
             instanceType = assembly.GetType("Siemens.Simatic.Simulation.Runtime.IInstance", true);
+            ioAreaType = assembly.GetType("Siemens.Simatic.Simulation.Runtime.IIOArea", false);
         }
-        private Type TypeOf(object instance) { return instance == null ? manager : instanceType; }
+        private Type TypeOf(object instance)
+        {
+            if (instance==null) return manager;
+            return ioAreaType!=null && ioAreaType.IsInstanceOfType(instance) ? ioAreaType : instanceType;
+        }
         public object Get(object instance, string name)
         {
             OperationMetrics.Count("simulation_api_calls");

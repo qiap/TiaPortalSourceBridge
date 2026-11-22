@@ -50,3 +50,7 @@ hmi-companion-backups/
 vm-connection.json
 vm-connection.before-key-*.json
 vm-access/
+graph-test-settings/
+graph-test-runs/
+programming-preferences.json
+programming-preferences.json.lock

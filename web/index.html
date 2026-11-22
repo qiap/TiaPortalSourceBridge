@@ -699,6 +699,7 @@
     #auditGraphPath .btn {overflow-wrap:anywhere;white-space:normal;text-align:left}
   </style>
   <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/graph-step-test.css">
   <link rel="stylesheet" href="/workbench.css">
   <link rel="stylesheet" href="/io-layout.css">
   <link rel="stylesheet" href="/theme.css">
@@ -853,6 +854,13 @@
         </div>
       </div>
 
+      <section class="card" id="mcpControl" style="margin-bottom:24px" aria-labelledby="mcpControlTitle">
+        <div class="card-header"><span class="card-title" id="mcpControlTitle">本机 MCP 服务</span><span class="badge" id="mcpHostBadge">正在检查</span></div>
+        <div class="metric-desc"><span id="mcpWindowsUser"></span> <span id="mcpOpennessGroup"></span></div>
+        <p id="mcpHostMessage" class="metric-desc" role="status"></p>
+        <button type="button" class="btn btn-sm" id="mcpHostStart" disabled>启动 MCP</button>
+        <button type="button" class="btn btn-sm" id="mcpHostStop" disabled>停止 MCP</button>
+      </section>
       <div id="dashboardExecutionSlot"><section class="card" id="executionJournal" style="margin-bottom:24px" aria-labelledby="executionTitle">
         <div class="card-header" style="flex-wrap:wrap;gap:8px">
           <span class="card-title" id="executionTitle">执行日志</span>
@@ -1312,6 +1320,42 @@
       </div>
     </div>
     <div id="tab-simulation" class="tab-content">
+      <section class="card" id="graphTestPanel" aria-labelledby="gtTitle">
+        <div class="card-header"><h3 id="gtTitle">自动流程测试</h3><span class="source-badge">V17 GRAPH · PLCSIM Advanced 5.0</span></div>
+        <div class="gt-fields">
+          <label>源码快照<select id="gtSnapshot"><option value="">请先读取快照</option></select></label>
+          <label>GRAPH 程序块<select id="gtBlock"></select></label>
+          <label>流程<select id="gtSequence"></select></label>
+          <button type="button" class="btn" id="gtRefresh">读取快照列表</button>
+          <button type="button" class="btn" id="gtCapture">从当前工程索引生成快照</button>
+        </div>
+        <p id="gtNotice" role="status">选择已归档的 GRAPH 源码，生成各步测试条件。</p>
+        <button type="button" class="btn" id="gtIndex" hidden>查看工程索引</button>
+        <div id="gtWorkspace" hidden>
+          <div class="gt-fields">
+            <label>活动步号变量<input id="gtActiveTag" placeholder="仿真实例中反映当前步号的标量"></label>
+            <label>步号类型<select id="gtActiveType"></select></label>
+            <label>本机 Softbus 实例<input id="gtInstance" list="gtInstances" placeholder="选择或填写受管实例名"></label>
+            <datalist id="gtInstances"></datalist>
+          </div>
+          <p id="gtInstanceStatus"></p>
+          <div class="gt-layout">
+            <div><label for="gtStepList">流程步</label><select id="gtStepList" size="9"></select></div>
+            <div><h4 id="gtStepTitle"></h4>
+              <label>步骤说明<input id="gtStepNotes" placeholder="可填写本步工艺目的"></label>
+              <div id="gtEdges"></div>
+            </div>
+          </div>
+          <div class="gt-fields"><button class="btn" id="gtSave">保存测试条件</button><button class="btn" id="gtReload">重新加载配置</button><span id="gtSaveState"></span></div>
+          <details id="gtRoute"><summary>指定测试路径（遇到分支时使用）</summary>
+            <div class="gt-fields"><label>转换<select id="gtRouteEdge"></select></label><button class="btn" id="gtRouteAdd">追加到路径</button><button class="btn" id="gtRouteClear">清空路径</button></div>
+            <p id="gtRouteText"></p>
+          </details>
+          <label class="gt-confirm"><input type="checkbox" id="gtConfirm">已核对仿真实例和反馈写入点，按所选路径运行到目标步</label>
+        </div>
+        <div class="gt-fields" id="gtControls" hidden><button class="btn btn-primary" id="gtRun">运行到此步</button><button class="btn" id="gtStop" disabled>停止后续激励</button><button class="btn" id="gtQuery" hidden>查询原任务</button></div>
+        <div id="gtRunResult" aria-live="polite"></div>
+      </section>
       <div class="card" style="margin-bottom: 20px;">
         <div class="card-header">
           <span class="card-title">PLCSIM Advanced 仿真控制器</span>
@@ -1343,6 +1387,14 @@
 
     <!-- TAB 5: MCP Tools Catalog -->
     <div id="tab-tools" class="tab-content">
+      <section class="card" aria-labelledby="aiSkillTitle">
+        <div class="card-header"><span class="card-title" id="aiSkillTitle">安装 AI 技能</span></div>
+        <p>将内置的 tia-portal 技能安装到选定客户端。首次使用还需在该客户端连接本机 MCP 服务。</p>
+        <label>AI 客户端 <select id="aiSkillClient"><option value="dsh">DeepSeek DSH</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
+        <button type="button" class="btn" id="aiSkillInstall" disabled>安装技能</button>
+        <button type="button" class="btn btn-sm" id="aiSkillRefresh">刷新安装状态</button>
+        <p id="aiSkillMessage" role="status" style="overflow-wrap:anywhere"></p>
+      </section>
       <div class="card">
         <div class="card-header">
           <span class="card-title">MCP 工具字典 (共 <span id="toolCountTitle">82</span> 个可用接口)</span>
@@ -1670,6 +1722,8 @@
         const res = await fetch('/api/simulation/status');
         const s = await res.json();
 
+        window.dispatchEvent(new CustomEvent('bridge-sim-instances', {detail: s.instances || []}));
+
         const badge = document.getElementById('simAvailBadge');
         if (s.available) {
           badge.textContent = 'API 就绪';
@@ -1698,6 +1752,7 @@
           </div>
         `).join('');
       } catch (err) {
+        window.dispatchEvent(new CustomEvent('bridge-sim-instances', {detail: []}));
         container.textContent = '获取仿真状态失败: ' + err.message;
       }
     }
@@ -2020,6 +2075,10 @@
   <script src="/hmi-companion.js"></script>
   <script src="/hmi-editor.js"></script>
   <script src="/peripheral-simulation.js"></script>
+  <script src="/graph-step-test.js"></script>
+  <script src="/programming-preferences.js"></script>
+  <script src="/mcp-control.js"></script>
+  <script src="/ai-skill.js"></script>
   <script src="/execution.js"></script>
   <script src="/cylinder-model.js"></script>
   <script src="/cylinder-naming.js"></script>

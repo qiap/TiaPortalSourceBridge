@@ -17,7 +17,7 @@ namespace TiaPortalSourceBridge.Web
     {
         static XmlElement Child(XmlNode n,string name){return n.ChildNodes.OfType<XmlElement>().FirstOrDefault(x=>x.LocalName==name);}
         static GraphExpression Node(string op,params GraphExpression[] children){return new GraphExpression{op=op,children=children.ToList()};}
-        internal static GraphExpression ParseCondition(XmlElement owner)
+        internal static GraphExpression ParseCondition(XmlElement owner, ISet<string> instanceBools=null)
         {
             try{
                 var nets=owner.SelectNodes(".//*[local-name()='FlgNet']").Cast<XmlElement>().ToArray();
@@ -46,9 +46,11 @@ namespace TiaPortalSourceBridge.Web
                     var ws=connected(id,"operand");if(ws.Length!=1)throw new InvalidOperationException("触点操作数缺失或重复连接。");
                     var operands=ws[0].ChildNodes.OfType<XmlElement>().ToArray();if(operands.Count(x=>x.LocalName=="IdentCon")!=1||operands.Any(x=>x.LocalName!="IdentCon"&&x.LocalName!="NameCon"))throw new InvalidOperationException("操作数连接歧义。");
                     var access=ids[operands.Single(x=>x.LocalName=="IdentCon").GetAttribute("UId")];var symbol=Child(access,"Symbol");
-                    if(access.GetAttribute("Scope")!="GlobalVariable"||symbol==null||symbol.ChildNodes.OfType<XmlElement>().Any(x=>x.LocalName!="Component"||x.ChildNodes.OfType<XmlElement>().Any()||x.GetAttribute("Name").Contains("\"")))throw new InvalidOperationException("仅支持明确的全局标量符号；局部、数组、切片与间接寻址未解析。");
+                    bool local=access.GetAttribute("Scope")=="LocalVariable";
+                    if((access.GetAttribute("Scope")!="GlobalVariable" && !(local && instanceBools!=null))||symbol==null||symbol.ChildNodes.OfType<XmlElement>().Any(x=>x.LocalName!="Component"||x.ChildNodes.OfType<XmlElement>().Any()||x.GetAttribute("Name").Contains("\"")))throw new InvalidOperationException("仅支持明确的标量符号；未绑定的局部、数组、切片与间接寻址待核对。");
                     var names=symbol.ChildNodes.OfType<XmlElement>().Select(x=>x.GetAttribute("Name")).ToArray();if(names.Length==0||names.Any(string.IsNullOrEmpty))throw new InvalidOperationException("符号缺失。");
-                    var leaf=new GraphExpression{op="symbol",symbol=string.Join(".",names.Select(x=>"\""+x+"\"")),children=new List<GraphExpression>()};
+                    if(local && (names.Length!=1 || !instanceBools.Contains(names[0])))throw new InvalidOperationException("局部变量需要绑定到具体 GRAPH 实例。");
+                    var leaf=new GraphExpression{op="symbol",symbol=local?"#"+names[0]:string.Join(".",names.Select(x=>"\""+x+"\"")),children=new List<GraphExpression>()};
                     GraphExpression term=Child(p,"Negated")==null?leaf:Node("not",leaf);var result=Node("and",input(id),term);stack.Remove(id);return result;
                 };
                 input=id=>{

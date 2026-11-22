@@ -1,0 +1,26 @@
+#graphTestPanel { margin-bottom: 20px; }
+#graphTestPanel [hidden] { display: none !important; }
+#graphTestPanel #gtNotice, #gtSaveState, #gtRouteText { color: var(--text-muted); margin: .55rem 0; }
+#graphTestPanel .gt-fields { display: flex; align-items: end; flex-wrap: wrap; gap: .65rem; margin: .75rem 0; }
+#graphTestPanel label:not(.gt-confirm) { display: grid; gap: .3rem; font-size: .875rem; color: var(--text-muted); }
+#graphTestPanel .gt-fields label { flex: 1 1 155px; }
+#graphTestPanel input:not([type=checkbox]), #graphTestPanel select {
+  width: 100%; min-width: 0; padding: .45rem .6rem; border: 1px solid var(--card-border);
+  border-radius: 5px; background: var(--bg); color: var(--text); font: inherit;
+}
+#graphTestPanel .gt-layout { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(0, 4fr); gap: 1rem; border-block: 1px solid var(--card-border); padding: .85rem 0; }
+#gtStepList { margin-top: .3rem; }
+#gtStepList option { padding: .35rem .2rem; }
+#gtEdges section { border-left: 2px solid var(--card-border); padding-left: .85rem; margin: .85rem 0; }
+#gtEdges h5, #gtEdges p, #gtRunResult h4 { margin: .45rem 0; overflow-wrap: anywhere; }
+#gtEdges code { overflow-wrap: anywhere; }
+#gtEdges fieldset { border: 1px solid var(--card-border); border-radius: 6px; padding: .65rem; margin: .6rem 0; }
+#gtEdges legend { color: var(--text-muted); font-size: .85rem; padding-inline: .2rem; }
+#gtRoute { margin: .85rem 0; }
+#gtRunResult { overflow: auto; }
+#gtRunResult table { width: 100%; }
+#gtRunResult .gt-missing { color: var(--warning, var(--text)); font-weight: 600; }
+@media(max-width: 740px) {
+  #graphTestPanel .gt-layout { grid-template-columns: minmax(0, 1fr); }
+  #gtStepList { max-height: 7rem; }
+}

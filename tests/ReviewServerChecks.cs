@@ -30,6 +30,92 @@ internal static class ReviewServerChecks
         Check(thread.Join(5000)&&error==null,"handler completes");return text.StartsWith("{")?CylinderWritePipeline.Json().Deserialize<Dictionary<string,object>>(text):D("body",text);
     }
     static void Main(string[] args){try{Run(args);}catch(Exception ex){Console.Error.WriteLine(ex.GetType().Name+": "+ex.Message);Environment.ExitCode=1;}}
+    static string FormQueryValue(string value)
+    {
+        // Mirrors URLSearchParams in the browser, including spaces and literal plus signs.
+        return Uri.EscapeDataString(value).Replace("%20","+");
+    }
+    static void CheckProgrammingPreferences(HttpListener listener,WebServer server,string root,string url,ActionTarget signer)
+    {
+        const string api="/api/io/programming-preferences";
+        string folder=Directory.CreateDirectory(Path.Combine(root,"气密 + 装配")).FullName;
+        string project=Path.Combine(folder,"测试工程+275.ap17");
+        File.WriteAllText(project,"offline preference fixture");
+        string plc="",token="";
+        for(int i=0;i<512&&!token.Contains("+");i++)
+        {
+            plc="装配 + 测试 / 控制器+"+i;
+            token=signer.Sign(project,plc);
+        }
+        Check(token.Contains("+"),"fixture contains a signed target token with a literal plus");
+        var graph=IndexEntry.Create("plc.block",plc,"自动流程","自动流程","");
+        var scl=IndexEntry.Create("plc.block","另一台 PLC","","工位检查","");
+        graph.language="GRAPH";scl.language="SCL";
+        new ProjectIndexStore(project,"V17").BuildCatalog(w=>new List<IndexEntry>{graph,scl});
+        string route=api+"?project_path="+FormQueryValue(project)+"&plc_name="+FormQueryValue(plc)+"&target_token="+FormQueryValue(token);
+        var response=Request(server,listener,url,route,"GET",null,200);
+        var choices=((IEnumerable)response["choices"]).Cast<Dictionary<string,object>>();
+        Check(Text(response,"version")=="V17" && choices.Any(c=>Text(c,"id")=="GRAPH"&&Equals(c["in_project"],true))
+            && !choices.Any(c=>Text(c,"id")=="SCL"&&Equals(c["in_project"],true)),"UTF-8 target query selects the exact PLC's indexed languages");
+        var defaults=(Dictionary<string,object>)response["preferences"];
+        Check(Text(defaults,"language")=="project","new local configuration follows the selected project");
+        Request(server,listener,url,route.Replace(FormQueryValue(token),FormQueryValue(token).Replace("%2B","+")),"GET",null,409);
+        Request(server,listener,url,route,"GET",null,403,"http://unrelated.invalid");
+        var write=D("language","S7-GRAPH","placement","fb_ob","revision",Text(defaults,"revision"));
+        Request(server,listener,url,api,"POST",write,200,url);
+        Request(server,listener,url,api,"POST",write,409,url);
+        var saved=(Dictionary<string,object>)Request(server,listener,url,route,"GET",null,200)["preferences"];
+        Check(Text(saved,"language")=="GRAPH"&&Text(saved,"placement")=="fb_ob"&&Text(saved,"revision").Length==32,
+            "same-origin save and reread through a Unicode URL preserve canonical preferences");
+        Check(File.ReadAllText(project)=="offline preference fixture","programming preferences did not modify fixture project bytes");
+    }
+    static void CheckGraphTest(HttpListener listener, WebServer server, string root, string url, Dictionary<string,object> target, string xml)
+    {
+        var entry=IndexEntry.Create("plc.block","PLC","Station/Sequence","GraphTemplate","");
+        entry.language="GRAPH";entry.state="ready";entry.content_hash=IndexJson.Hash(xml);entry.id=SourceReview.Identity(entry);
+        string id=Guid.NewGuid().ToString("N"),folder=Path.Combine(root,"source-reviews",id);
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder,entry.id+".xml"),xml);
+        var entries=new List<IndexEntry>{entry};
+        foreach(string unit in new[]{"","AnotherUnit"}) {
+            string dbName=unit==""?"DB_自动流程":"OtherInstance";
+            var db=IndexEntry.Create("plc.block","PLC","Station/Instances",dbName,"");
+            db.unit_name=unit;db.language="DB";db.state="ready";db.id=SourceReview.Identity(db);
+            string dbXml="<Document><Engineering version='V17'/><SW.Blocks.InstanceDB ID='0'><AttributeList>"
+                +"<Name>"+dbName+"</Name><InstanceOfName>GraphTemplate</InstanceOfName><InstanceOfType>FB</InstanceOfType>"
+                +"<ProgrammingLanguage>DB</ProgrammingLanguage></AttributeList></SW.Blocks.InstanceDB></Document>";
+            db.content_hash=IndexJson.Hash(dbXml);File.WriteAllText(Path.Combine(folder,db.id+".xml"),dbXml);entries.Add(db);
+        }
+        var archive=new SourceArchive { schema=1,id=id,project_path=Text(target,"project_path"),plc_name="PLC",version="V17",warnings=new List<string>(),entries=entries };
+        File.WriteAllText(Path.Combine(folder,"manifest.json"),IndexJson.Serializer().Serialize(archive));
+        const string api="/api/io/graph-test/";
+        var args=new Dictionary<string,object>(target){{"id",id},{"object_id",entry.id},{"sequence",0}};
+        Request(server,listener,url,api+"load","GET",null,405);
+        Request(server,listener,url,api+"load","POST",args,403,"http://other.invalid");
+        var invalid=new Dictionary<string,object>(args); invalid["plc_name"]="Other";
+        Request(server,listener,url,api+"load","POST",invalid,409);
+        var loaded=Request(server,listener,url,api+"load","POST",args,200);
+        Check(Equals(loaded["saved"],false) && Equals(loaded["sequence_count"],1),"fresh V17 graph with sequence count");
+        var plan=IndexJson.Serializer().ConvertToType<GraphTestPlan>(loaded["plan"]);
+        Check(plan.active_tag=="DB_自动流程.S_NO" && plan.active_type=="int","ordinary InstanceDB XML resolves the same-scope GRAPH FB S_NO and S_ACTIVE interface");
+        plan.steps[0].notes="Test operator note"; plan.active_tag="Instance.S_NO";
+        args["revision"]=loaded["revision"];args["plan"]=plan;
+        var saved=Request(server,listener,url,api+"save","POST",args,200);
+        Request(server,listener,url,api+"save","POST",args,409);
+        Check(Text(saved,"revision").Length==32,"revision generated");
+        var reopened=Request(server,listener,url,api+"load","POST",args,200);
+        var savedPlan=IndexJson.Serializer().ConvertToType<GraphTestPlan>(reopened["plan"]);
+        Check(Equals(reopened["saved"],true) && savedPlan.steps[0].notes=="Test operator note","persisted GRAPH note");
+        Check(savedPlan.active_tag=="Instance.S_NO","reloading retains the user binding instead of overwriting it with the instance suggestion");
+        args["revision"]=saved["revision"];args["target"]=plan.steps[0].number;args["confirm"]=false;
+        Request(server,listener,url,api+"run","POST",args,409);
+        args["confirm"]=true;args["revision"]="stale";
+        Request(server,listener,url,api+"run","POST",args,409);
+        args["revision"]=saved["revision"];plan.steps[0].name="Different topology";
+        Request(server,listener,url,api+"save","POST",args,409);
+        File.AppendAllText(Path.Combine(folder,entry.id+".xml")," ");
+        Request(server,listener,url,api+"load","POST",args,409);
+    }
     static void Run(string[] args)
     {
         string root=Path.GetFullPath(args[0]);Directory.CreateDirectory(root);string project=Path.Combine(root,"Fixture.ap17"),config=Path.Combine(root,"config.json");File.WriteAllText(project,"fixture");File.WriteAllText(config,CylinderWritePipeline.Json().Serialize(D("projectPath",project,"sourceDirectory",root,"tiaPortalVersion","V17")));
@@ -102,6 +188,22 @@ internal static class ReviewServerChecks
             editorJob["state"]="completed";editorJob["saved"]=true;File.WriteAllText(Path.Combine(editorDir,editorId+".result.json"),CylinderWritePipeline.Json().Serialize(editorJob));
             Check(Text(Request(server,listener,url,"/api/io/hmi-editor/status","POST",editorRequest,200),"state")=="completed","durable native final result recovered");
             editorRequest["hmi_name"]="Other";Request(server,listener,url,"/api/io/hmi-editor/status","POST",editorRequest,409);
+            CheckProgrammingPreferences(listener,server,root,url,targets);
+            CheckGraphTest(listener,server,root,url,target,File.ReadAllText(args[1]));
+            foreach(string client in AiSkillInstall.Clients) {
+                var dest=AiSkillInstall.Target(client,root,_=>null);
+                var before=AiSkillInstall.Inspect(dest);
+                Check(before.state=="missing","skill initially absent");
+                Check(AiSkillInstall.Install(dest,before.revision).state=="installed","skill installed for "+client);
+                File.WriteAllText(Path.Combine(dest.path,"SKILL.md"),"my existing skill");
+                var changed=AiSkillInstall.Inspect(dest);
+                Check(changed.state=="different","custom instructions detected");
+                var updated=AiSkillInstall.Install(dest,changed.revision);
+                Check(updated.state=="installed" && File.ReadAllText(Path.Combine(updated.backup,"SKILL.md"))=="my existing skill","previous skill preserved");
+                Check(AiSkillInstall.Install(dest,updated.revision).state=="installed","repeat install is idempotent");
+            }
+            Request(server,listener,url,"/api/io/ai-skill/install","POST",D("client","../elsewhere","revision",""),409);
+            Request(server,listener,url,"/api/io/ai-skill/install","POST",D("client","dsh","revision",""),403,"http://other.invalid");
             Check(File.ReadAllText(project)=="fixture"&&!Directory.Exists(Path.Combine(root,"block-backups")),"HTTP tests perform no engineering writes or backups");
             Check(lanes["tia"].actionName=="offline-test-sentinel","existing engineering task untouched");
         }finally{lanes.Remove("tia");listener.Close();}

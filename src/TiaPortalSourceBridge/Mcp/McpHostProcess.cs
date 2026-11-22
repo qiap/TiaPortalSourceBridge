@@ -100,6 +100,7 @@ namespace TiaPortalSourceBridge.Mcp
 
         private static void StartIfNeeded(string configPath, bool allowDelayedRetry)
         {
+            if (DashboardHostControl.IsPaused(configPath)) return;
             if (IsRunning())
             {
                 Console.WriteLine("[MCP] 已有 MCP 服务在运行，跳过后台启动。");
@@ -142,6 +143,7 @@ namespace TiaPortalSourceBridge.Mcp
                 // 让宿主知道自己的父进程是谁：看板退出后它自行结束（先做完手上的请求）。
                 info.EnvironmentVariables["TIA_BRIDGE_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
 
+                if (DashboardHostControl.IsPaused(configPath)) return;
                 Process child = Process.Start(info);
                 if (child == null) return;
 

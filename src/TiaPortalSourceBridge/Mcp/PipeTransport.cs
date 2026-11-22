@@ -19,7 +19,11 @@ namespace TiaPortalSourceBridge.Mcp
 
         public static int Host(string configPath, string projectPath, bool onlineOnly = false)
         {
-            string selectedPipe = onlineOnly ? OnlinePipeName : PipeName;
+            return HostOn(onlineOnly ? OnlinePipeName : PipeName,configPath,projectPath,onlineOnly);
+        }
+
+        internal static int HostOn(string selectedPipe,string configPath,string projectPath,bool onlineOnly)
+        {
             using (Mutex singleton = new Mutex(false, "Local\\" + selectedPipe))
             {
                 bool owned;
@@ -42,7 +46,7 @@ namespace TiaPortalSourceBridge.Mcp
                     try { Console.Title = onlineOnly ? "TIA MCP - Online Monitor" : "TIA MCP - Persistent Connection"; }
                     catch (IOException) { }
                     catch (InvalidOperationException) { }
-                    McpHostProcess.WritePidFile(toolRoot);
+                    if (!onlineOnly) McpHostProcess.WritePidFile(toolRoot);
                     // 若由看板顺带启动（带 TIA_BRIDGE_PARENT_PID），看板退出后本服务自行结束。
                     HostLifetime.WatchParentFromEnvironment();
                     Console.WriteLine("TIA MCP 服务已启动。保持此窗口打开；Ctrl+C 退出。不自动下载 PLC；在线通道默认只读。");
@@ -58,6 +62,8 @@ namespace TiaPortalSourceBridge.Mcp
                         {
                             Console.Error.WriteLine("暂未连接：" + ex.Message + Environment.NewLine + "服务仍可用；打开 TIA 项目后调用 tia_connect。");
                         }
+                        using (var control = onlineOnly ? null : new DashboardHostControl(configPath, () =>
+                            server.PendingHostRequest || DashboardHostControl.SimulationBusy(configPath)))
                         while (!HostLifetime.StopRequested)
                         {
                             using (NamedPipeServerStream pipe = LocalPipeHelper.CreateLocalServerPipe(selectedPipe, 65536, true))
@@ -99,7 +105,7 @@ namespace TiaPortalSourceBridge.Mcp
                 }
                 finally
                 {
-                    McpHostProcess.DeletePidFile(toolRoot);
+                    if (!onlineOnly) McpHostProcess.DeletePidFile(toolRoot);
                     Console.SetError(originalError);
                     if (hostLog != null) hostLog.Dispose();
                     singleton.ReleaseMutex();

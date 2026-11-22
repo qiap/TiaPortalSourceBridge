@@ -1,4 +1,4 @@
-﻿param([string]$MainExecutable, [string]$V21Executable)
+param([string]$MainExecutable, [string]$V21Executable)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-OpennessSdk.ps1')
@@ -24,7 +24,7 @@ foreach ($file in Get-ChildItem $shared -Recurse -Filter '*.cs') {
         if (Test-Path -LiteralPath (Join-Path (Join-Path $root $engine) $relative)) { throw ('Duplicate shared source: ' + $relative) }
     }
 }
-foreach ($test in @('Test-WorkbenchServer.ps1','Test-LogicCompare.ps1','Test-BlockRead.ps1','Test-ToolText.ps1','Test-BrowserLifetime.ps1','Test-Reliability.ps1','Test-Performance.ps1','Test-Index.ps1','Test-Index-Scope.ps1','Test-HmiGuard.ps1','Test-Io.ps1','Test-IoReconcile.ps1','Test-SemanticDiff.ps1','Test-SourceReview.ps1','Test-TagReview.ps1','Test-ReviewServer.ps1','Test-OnlineMonitor.ps1','Test-ProjectTexts.ps1','Test-SourceWrite.ps1','Test-Peripheral.ps1','Test-Scenario.ps1','Test-AdvancedRuntime.ps1','Test-GraphMonitor.ps1','Test-HmiCompanion.ps1','Test-HmiEditor.ps1','Test-CylinderApply.ps1','Test-CylinderAlarmReset.ps1','Test-CylinderBatch.ps1','Test-CylinderTemplates.ps1','Test-CylinderApplyServer.ps1','Test-CylinderRecovery.ps1','Test-ProjectOperationGuard.ps1','Test-ProgramAudit.ps1','Test-SclWriteAudit.ps1','Test-CallGraphAudit.ps1','Test-AuditWorkbook.ps1','Test-ProgramAuditServer.ps1')) {
+foreach ($test in @('Test-DashboardMcpControl.ps1','Test-WorkbenchServer.ps1','Test-LogicCompare.ps1','Test-BlockRead.ps1','Test-ToolText.ps1','Test-BrowserLifetime.ps1','Test-Reliability.ps1','Test-Performance.ps1','Test-Index.ps1','Test-Index-Scope.ps1','Test-HmiGuard.ps1','Test-Io.ps1','Test-IoReconcile.ps1','Test-SemanticDiff.ps1','Test-SourceReview.ps1','Test-TagReview.ps1','Test-ReviewServer.ps1','Test-OnlineMonitor.ps1','Test-ProjectTexts.ps1','Test-SourceWrite.ps1','Test-Peripheral.ps1','Test-Scenario.ps1','Test-AdvancedRuntime.ps1','Test-GraphMonitor.ps1','Test-GraphTestPlan.ps1','Test-GraphTestComparisons.ps1','Test-GraphTestRun.ps1','Test-HmiCompanion.ps1','Test-HmiEditor.ps1','Test-CylinderApply.ps1','Test-CylinderAlarmReset.ps1','Test-CylinderBatch.ps1','Test-CylinderTemplates.ps1','Test-CylinderApplyServer.ps1','Test-CylinderRecovery.ps1','Test-ProjectOperationGuard.ps1','Test-ProgramAudit.ps1','Test-SclWriteAudit.ps1','Test-CallGraphAudit.ps1','Test-AuditWorkbook.ps1','Test-ProgramAuditServer.ps1')) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $test)
     if ($LASTEXITCODE -ne 0) { throw ($test + ' failed') }
 }
@@ -34,11 +34,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Release version checks failed' }
 if ($LASTEXITCODE -ne 0) { throw 'VM tunnel checks failed' }
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-VmAutoConnect.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'VM automatic connection checks failed' }
+& python (Join-Path $PSScriptRoot 'Test-ProgrammingPreferences.py') $MainExecutable $V21Executable
+if ($LASTEXITCODE -ne 0) { throw 'Programming preferences protocol checks failed' }
 & python (Join-Path $PSScriptRoot 'Test-VersionRouting.py') $MainExecutable $V21Executable
 if ($LASTEXITCODE -ne 0) { throw 'Version routing checks failed' }
 & python (Join-Path $PSScriptRoot 'Test-BlockReadProtocol.py') $MainExecutable $V21Executable
 if ($LASTEXITCODE -ne 0) { throw 'Block read protocol checks failed' }
-foreach ($test in @('Test-IoLayoutTheme.cjs','Test-BlockReadable.cjs','Test-WorkbenchSimulation.cjs','Test-WorkbenchCompare.cjs','Test-NavigationLayout.cjs','Test-PortalStatus.cjs', 'Test-Workspace.cjs', 'Test-Index-Scope.cjs', 'Test-ProjectDropdown.cjs', 'Test-IoPanel.cjs', 'Test-IoReconcile.cjs', 'Test-SemanticDiff.cjs', 'Test-SourceReview.cjs', 'Test-TagReview.cjs', 'Test-OnlineMonitor.cjs', 'Test-EngineeringPanels.cjs', 'Test-HmiEditor.cjs', 'Test-Cylinder.cjs', 'Test-Cylinder-Extraction.cjs', 'Test-Cylinder-Naming.cjs', 'Test-Cylinder-Apply.cjs', 'Test-Execution-Recovery.cjs', 'Test-Cylinder-Templates.cjs', 'Test-Cylinder-Batch.cjs', 'Test-ProgramAudit.cjs', 'Test-CallGraph.cjs')) {
+foreach ($test in @('Test-IoLayoutTheme.cjs','Test-BlockReadable.cjs','Test-WorkbenchSimulation.cjs','Test-GraphStepTest.cjs','Test-GraphConditionChoices.cjs','Test-McpControl.cjs','Test-ProgrammingPreferences.cjs','Test-AiSkill.cjs','Test-WorkbenchCompare.cjs','Test-NavigationLayout.cjs','Test-PortalStatus.cjs', 'Test-Workspace.cjs', 'Test-Index-Scope.cjs', 'Test-ProjectDropdown.cjs', 'Test-IoPanel.cjs', 'Test-IoReconcile.cjs', 'Test-SemanticDiff.cjs', 'Test-SourceReview.cjs', 'Test-TagReview.cjs', 'Test-OnlineMonitor.cjs', 'Test-EngineeringPanels.cjs', 'Test-HmiEditor.cjs', 'Test-Cylinder.cjs', 'Test-Cylinder-Extraction.cjs', 'Test-Cylinder-Naming.cjs', 'Test-Cylinder-Apply.cjs', 'Test-Execution-Recovery.cjs', 'Test-Cylinder-Templates.cjs', 'Test-Cylinder-Batch.cjs', 'Test-ProgramAudit.cjs', 'Test-CallGraph.cjs')) {
     & node (Join-Path $PSScriptRoot $test)
     if ($LASTEXITCODE -ne 0) { throw ($test + ' failed') }
 }

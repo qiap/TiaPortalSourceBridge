@@ -12,6 +12,7 @@ namespace TiaPortalSourceBridge.Mcp
     internal static class HostLifetime
     {
         private static int busy;
+        private static readonly object admission = new object();
         private static int watchStarted;
         private static volatile bool stopRequested;
         private static Action stopTransport;
@@ -28,8 +29,32 @@ namespace TiaPortalSourceBridge.Mcp
             get { return Volatile.Read(ref busy) > 0; }
         }
 
-        internal static void Enter() { Interlocked.Increment(ref busy); }
+        internal static bool TryEnter()
+        {
+            lock (admission)
+            {
+                if (stopRequested) return false;
+                Interlocked.Increment(ref busy);
+                return true;
+            }
+        }
         internal static void Leave() { Interlocked.Decrement(ref busy); }
+
+        internal static bool RequestIdleStop(Func<bool> pending)
+        {
+            lock (admission)
+            {
+                if (Busy || pending()) return false;
+                stopRequested = true;
+                return true;
+            }
+        }
+
+        internal static void CloseTransport()
+        {
+            var close = stopTransport;
+            if (close != null) try { close(); } catch (ObjectDisposedException) { }
+        }
 
         /// <summary>按环境变量启动父进程看护；没有该变量时什么都不做。</summary>
         internal static void WatchParentFromEnvironment()
@@ -56,7 +81,7 @@ namespace TiaPortalSourceBridge.Mcp
                 if (IsAlive(parentPid)) continue;
 
                 // Reject new work, but finish an existing operation without a forced deadline.
-                stopRequested = true;
+                lock (admission) stopRequested = true;
                 while (Busy)
                 {
                     Thread.Sleep(500);

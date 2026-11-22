@@ -24,6 +24,8 @@
   -->
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\skills\tia-portal\SKILL.md" LogicalName="TiaSkill.SKILL.md" />
+    <EmbeddedResource Include="..\..\skills\tia-portal\agents\openai.yaml" LogicalName="TiaSkill.openai.yaml" />
     <Content Include="..\..\templates\**\*">
       <Link>templates\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

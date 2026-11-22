@@ -280,7 +280,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-All.ps1 -NoTrust
 
 仓库提供 [tia-portal Skill](skills/tia-portal/SKILL.md)，指导 AI 使用现有 MCP 工具完成工程选择、索引检索、源码修改、备份与验证。Skill 不替代运行程序或 MCP 连接，也不会自动授予工程写入权限。
 
-在本机 Codex 中使用时，将整个 `skills/tia-portal` 文件夹复制到技能目录（默认 `~/.codex/skills/`；设置了 `CODEX_HOME` 时为其下的 `skills/`），并按上文接好 MCP。示例请求：
+在看板打开 **MCP 工具字典 → 安装 AI 技能**，选择 DeepSeek DSH、Codex 或 Claude Code，点击 **安装技能**。看板会显示实际安装路径。已有不同版本时，可选择 **备份并更新技能**。安装完成后在客户端的技能列表中选择 `tia-portal`，并按上文接好 MCP。Codex 示例：
 
 ```text
 使用 $tia-portal 分析当前工程的气缸互锁逻辑，先不要修改工程。

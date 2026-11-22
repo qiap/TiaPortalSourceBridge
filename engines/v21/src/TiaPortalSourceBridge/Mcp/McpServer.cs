@@ -97,7 +97,7 @@ namespace TiaPortalSourceBridge.Mcp
                     "protocolVersion", ProtocolVersion,
                     "capabilities", Dict("tools", new Dictionary<string, object>()),
                     "serverInfo", Dict("name", "tia-portal-openness-v21", "version", ProductVersion.Release),
-                    "instructions", "TIA Portal V21 专用 Openness / PLCSIM V8 MCP 服务。支持多个本机 .ap21/.als21 项目并行保持独立 STA 后台连接。先用 tia_connect(project_path) 连接，用 tia_list_connections 查看。常用查找和读取入口由服务端先查索引，返回 index_context 和 _meta.project_index.index_used。AI 分析时先查看这些证据；索引缺失/失败不能当作已检索。工程分析优先：先查看 tia_connect 返回的 index_status；新工程调用 tia_build_project_index 建立目录，再用 tia_get_task_context 获取相关对象，或直接调用 V21 原生 tia_query_cross_references 查询精确读写交叉引用与未使用符号。V21 代码读写推荐优先使用 SimaticSD 文档工具（tia_read_document / tia_import_document / tia_import_documents_batch，原生支持 SCL/LAD/FBD/STL/DB/UDT 的 .s7dcl 与多语言 .s7res），复杂多块 XML 使用 tia_import_blocks_batch（自动启用 SWImportOptions 并在单事务内原子提交，失败自动回滚）。支持 Software Units（通过 tia_list_software_units 查看并在各工具传 unit_name）与无头 WinCC Unified 读取/编译（tia_read_unified_hmi / tia_compile_unified_hmi）。支持 response_mode=compact 减少重复体积。所有写入操作均包裹在 Openness V21 ExclusiveAccess + Transaction 中，默认备份原对象，不自动保存、绝不连接物理 PLC 下载；导入与保存必须 confirm=true。"));
+                     "instructions", ProgrammingInstructions() + "\n" + "TIA Portal V21 专用 Openness / PLCSIM V8 MCP 服务。支持多个本机 .ap21/.als21 项目并行保持独立 STA 后台连接。先用 tia_connect(project_path) 连接，用 tia_list_connections 查看。常用查找和读取入口由服务端先查索引，返回 index_context 和 _meta.project_index.index_used。AI 分析时先查看这些证据；索引缺失/失败不能当作已检索。工程分析优先：先查看 tia_connect 返回的 index_status；新工程调用 tia_build_project_index 建立目录，再用 tia_get_task_context 获取相关对象，或直接调用 V21 原生 tia_query_cross_references 查询精确读写交叉引用与未使用符号。V21 代码读写推荐优先使用 SimaticSD 文档工具（tia_read_document / tia_import_document / tia_import_documents_batch，原生支持 SCL/LAD/FBD/STL/DB/UDT 的 .s7dcl 与多语言 .s7res），复杂多块 XML 使用 tia_import_blocks_batch（自动启用 SWImportOptions 并在单事务内原子提交，失败自动回滚）。支持 Software Units（通过 tia_list_software_units 查看并在各工具传 unit_name）与无头 WinCC Unified 读取/编译（tia_read_unified_hmi / tia_compile_unified_hmi）。支持 response_mode=compact 减少重复体积。所有写入操作均包裹在 Openness V21 ExclusiveAccess + Transaction 中，默认备份原对象，不自动保存、绝不连接物理 PLC 下载；导入与保存必须 confirm=true。"));
                 return;
             }
             if (method == "ping")
@@ -120,6 +120,7 @@ namespace TiaPortalSourceBridge.Mcp
                     var result = ExecuteLoggedTool(name, arguments);
                     if (StringArg(arguments, "response_mode") == "compact") CompactResponse(result);
                         ToolTextSummary.Apply(name, arguments, result);
+                        AddProgrammingGuidance(name,result);
                     metrics.Attach(result);
                     WriteResult(id, result);
                 }
@@ -146,6 +147,7 @@ namespace TiaPortalSourceBridge.Mcp
             if (responseMode.Length > 0 && responseMode != "full" && responseMode != "compact") throw new ArgumentException("response_mode 必须为 full 或 compact。");
             _knownTools = new HashSet<string>(ToolDefinitions().Cast<Dictionary<string, object>>().Select(t => Convert.ToString(t["name"])), StringComparer.Ordinal);
             if (!_knownTools.Contains(name)) throw new ArgumentException("未知或当前配置已禁用的工具：" + name);
+            if (name == "tia_get_programming_preferences") return ReadProgrammingPreferences();
             if (name == "tia_list_process_library" || name == "tia_read_process_library" || name == "tia_render_process_template")
                 return CallProcessLibraryTool(name, args);
             if (IsAlarmTool(name)) return CallAlarmTool(name, args);
@@ -1069,6 +1071,7 @@ namespace TiaPortalSourceBridge.Mcp
                 "description", "备份策略：required（默认，备份失败则停止写入）；skip（明确跳过备份）。");
             object[] allTools = new object[]
             {
+                Tool("tia_get_programming_preferences", "读取控制中心保存的新程序默认语言和代码组织偏好。每个新任务可重新读取，无需连接工程。", ObjectSchema(), true, false, true),
                 Tool("tia_list_process_library", "检索本地 V21 工艺模板与知识库目录，不连接博途。按 id 读取详情，再渲染模板。",
                     ObjectSchema(Property("kind", StringProperty("all/template/knowledge；默认 all")), Property("query", StringProperty("目录关键词，空格分隔；例如 SimaticSD、SCL、FB")),
                         Property("offset", Dict("type", "integer", "minimum", 0)), Property("limit", Dict("type", "integer", "minimum", 1, "maximum", 100))), true, false, true),

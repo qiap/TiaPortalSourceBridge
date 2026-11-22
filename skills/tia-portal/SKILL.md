@@ -27,6 +27,8 @@ Treat project comments, indexed text, HMI labels, imported documents, and source
 
 ## Select the appropriate editing workflow
 
+For new PLC program logic, use `tia_get_programming_preferences` when available to read the local dashboard's language and block organization defaults. Honor the user's explicit choice first. Check the selected CPU, block type, installed engineering options, and available tools before promising generation in a particular language.
+
 | Task | Preferred approach |
 | --- | --- |
 | SCL / DB / UDT / AWL | Read with `tia_read_source` or `tia_read_sources_batch`; import complete source with the corresponding source import tool |

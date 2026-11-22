@@ -1,5 +1,33 @@
 [
     {
+        "name":  "tia_get_programming_preferences",
+        "description":  "读取控制中心保存的新程序默认语言和代码组织偏好。每个新任务可重新读取，无需连接工程。",
+        "inputSchema":  {
+                            "type":  "object",
+                            "properties":  {
+                                               "response_mode":  {
+                                                                     "type":  "string",
+                                                                     "enum":  [
+                                                                                  "full",
+                                                                                  "compact"
+                                                                              ],
+                                                                     "description":  "默认 full 保持兼容；compact 不在文本内容中重复 structuredContent 已包含的 XML/源码，减少响应体积。"
+                                                                 }
+                                           },
+                            "required":  [
+
+                                         ],
+                            "additionalProperties":  false
+                        },
+        "annotations":  {
+                            "title":  "tia_get_programming_preferences",
+                            "readOnlyHint":  true,
+                            "destructiveHint":  false,
+                            "idempotentHint":  true,
+                            "openWorldHint":  false
+                        }
+    },
+    {
         "name":  "tia_list_process_library",
         "description":  "检索本地 V21 工艺模板与知识库目录，不连接博途。按 id 读取详情，再渲染模板。",
         "inputSchema":  {

@@ -11,6 +11,7 @@ namespace TiaPortalSourceBridge.Mcp
     {
         private readonly Dictionary<string, IProjectWorker> workers = new Dictionary<string, IProjectWorker>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, IProjectWorker> discoveryWorkers = new Dictionary<string, IProjectWorker>(StringComparer.OrdinalIgnoreCase);
+        internal bool HasPendingRequests { get { return workers.Values.Concat(discoveryWorkers.Values).Any(worker => worker.IsBusy); } }
         private readonly Dictionary<string, DateTime> discoveryRetry = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Func<string, IProjectWorker> factory;
         private readonly Func<string> defaultVersion;

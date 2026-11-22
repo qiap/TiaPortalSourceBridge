@@ -340,6 +340,7 @@ namespace TiaPortalSourceBridge.Web
                     else SendJson(response, 200, new { tasks = ActionRunner.ExecutionRecords(_configPath) });
                     return;
                 }
+                if (HandleMcpControl(context,path)) return;
                 if (HandleIo(context, path)) return;
 
                 if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))

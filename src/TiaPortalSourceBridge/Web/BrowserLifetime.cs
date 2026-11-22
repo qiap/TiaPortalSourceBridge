@@ -54,6 +54,7 @@ namespace TiaPortalSourceBridge.Web
             ThreadPool.QueueUserWorkItem(_ => {
                 // Explicit shutdown still waits for active engineering work to finish.
                 while (ActionRunner.AnyBlockingRunning) Thread.Sleep(500);
+                try { CloseGraphTest(); } catch (Exception ex) { Console.Error.WriteLine("GRAPH test shutdown: " + ex.Message); }
                 try { CloseOnlineMonitor(); } catch (Exception ex) { Console.Error.WriteLine("Online monitor shutdown: " + ex.Message); }
                 lock (DashboardGate)
                 {

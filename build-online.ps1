@@ -1,4 +1,4 @@
-﻿param([string]$OutputDirectory, [switch]$NoSync)
+param([string]$OutputDirectory, [switch]$NoSync)
 $ErrorActionPreference='Stop'
 if (-not $OutputDirectory) { $OutputDirectory=Join-Path $PSScriptRoot 'online-bin' }
 $outputDir=[IO.Path]::GetFullPath($OutputDirectory)
@@ -9,7 +9,7 @@ if(-not (Test-Path -LiteralPath $uiaInterop)){throw 'UI Automation interop is mi
 $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $sources=Get-ChildItem (Join-Path $PSScriptRoot 'src\TiaPortalSourceBridge') -Filter '*.cs' -Recurse | Where-Object {$_.FullName -notmatch '\\(bin|obj)\\'} | ForEach-Object FullName
 $sources = @($sources) + @(Get-ChildItem (Join-Path $PSScriptRoot 'shared') -Filter '*.cs' -Recurse | ForEach-Object FullName)
-& $compiler /nologo /utf8output /codepage:65001 /target:exe /platform:x64 /optimize+ ('/win32icon:' + (Join-Path $PSScriptRoot 'app.ico')) ('/out:'+ (Join-Path $outputDir 'TiaPortalSourceBridge.exe')) /r:System.dll /r:System.Core.dll /r:System.Xml.dll /r:System.Web.Extensions.dll /r:System.Management.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ('/link:' + $uiaInterop) @sources
+& $compiler /nologo /utf8output /codepage:65001 /target:exe /platform:x64 /optimize+ ('/win32icon:' + (Join-Path $PSScriptRoot 'app.ico')) ('/out:'+ (Join-Path $outputDir 'TiaPortalSourceBridge.exe')) ('/resource:'+(Join-Path $PSScriptRoot 'skills\tia-portal\SKILL.md')+',TiaSkill.SKILL.md') ('/resource:'+(Join-Path $PSScriptRoot 'skills\tia-portal\agents\openai.yaml')+',TiaSkill.openai.yaml') /r:System.dll /r:System.Core.dll /r:System.Xml.dll /r:System.Web.Extensions.dll /r:System.Management.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ('/link:' + $uiaInterop) @sources
 if($LASTEXITCODE -ne 0){throw 'MCP build failed'}
 & $compiler /nologo /utf8output /codepage:65001 /target:winexe /platform:x64 /optimize+ ('/win32icon:' + (Join-Path $PSScriptRoot 'app.ico')) ('/out:'+ (Join-Path $outputDir 'TiaPortalDashboard.exe')) /r:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'dashboard-launcher\Program.cs')
 if($LASTEXITCODE -ne 0){throw 'Dashboard launcher build failed'}
