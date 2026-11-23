@@ -26,6 +26,20 @@ internal static class IndexChecks
         {
             var store = new ProjectIndexStore(Path.Combine(root, "test.ap17"), "V17");
             store.BuildCatalog(w => new List<IndexEntry> { Entry("A"), Entry("Ghost"), IndexEntry.Create("hardware", "hardware", "rack", "Rack") });
+            var stampMethod = typeof(LiveIndexSource).GetMethod("SourceStamp", BindingFlags.NonPublic | BindingFlags.Static);
+            if (stampMethod != null) // Classic SDK adapter
+            {
+                var api = FormatterServices.GetUninitializedObject(stampMethod.GetParameters()[0].ParameterType);
+                Func<object,bool,string> stamp = (o,isBlock) => (string)stampMethod.Invoke(null,new object[]{api,o,isBlock});
+                var now = new DateTime(2026,1,1);
+                var type = new { ModifiedDate=now, InterfaceModifiedDate=now, IsConsistent=true };
+                var changedType = new { ModifiedDate=now, InterfaceModifiedDate=now.AddTicks(1), IsConsistent=true };
+                Check(stamp(type,false).Length>0 && stamp(type,false)!=stamp(changedType,false), "type stamp includes full interface ticks");
+                Check(stamp(type,true)=="" && stamp(new { IsConsistent=false },false)=="", "missing block code stamp and inconsistent object force read");
+                var block = new { ModifiedDate=now, InterfaceModifiedDate=now, CodeModifiedDate=now, IsConsistent=true };
+                var edit = new { ModifiedDate=now, InterfaceModifiedDate=now, CodeModifiedDate=now.AddTicks(1), IsConsistent=true };
+                Check(stamp(block,true)!=stamp(edit,true), "code-only edit changes block stamp");
+            }
             string first = Xml("A", Unit("<CallInfo Name='Callee' BlockType='FC'/><Access Scope='GlobalVariable'><Symbol><Component Name='DB'/><Component Name='literal.dot'/></Symbol></Access>"));
             store.Hydrate(new[] { store.Load().objects[0] }, e => first, 1, false);
             Check(Num(store.References("Callee", 0, 10), "total_matches") == 1, "initial reverse reference");
@@ -81,6 +95,20 @@ internal static class IndexChecks
             var batch = store.Hydrate(store.Load().objects, e => Xml(e.name, ""), 1, false);
             Check(Num(batch, "updated") == 1 && Convert.ToString(Map(batch)["stop_reason"]) == "batch_limit", "bounded build checkpoints");
             Check(Num(store.Hydrate(store.Load().objects, e => Xml(e.name, ""), 1, false), "updated") == 1, "next batch resumes");
+            Func<string, List<IndexEntry>> pair = stamp => new List<IndexEntry> { Entry("A", stamp), Entry("B", "fixed") };
+            store.BuildCatalog(w => pair("first"));
+            store.Hydrate(store.Load().objects, e => Xml(e.name, ""), 10, false);
+            store.BuildCatalog(w => pair("first"));
+            Check(Num(store.Hydrate(store.Load().objects, e => { throw new Exception("unexpected export"); }, 10, false), "reused") == 2, "unchanged stamped blocks require zero exports");
+            store.BuildCatalog(w => pair("changed"));
+            var exported = new List<string>();
+            var changedBatch = store.Hydrate(store.Load().objects, e => { exported.Add(e.name); return Xml(e.name, ""); }, 10, false);
+            Check(Num(Map(changedBatch)["read_reasons"], "stamp_changed") == 1, "read reason counts changed stamp");
+            Check(exported.SequenceEqual(new[] { "A" }), "one changed stamp exports exactly one block");
+            store.BuildCatalog(w => pair("changed"), true, false, true, "hmi.");
+            Check(Num(store.Status(), "ready") == 2, "scoped forced build preserves matching out-of-scope blocks");
+            store.BuildCatalog(w => pair("changed"), true, false, true, "plc.");
+            Check(Num(store.Status(), "ready") == 0 && Num(store.DashboardSummary(), "blocks_count") == 2, "forced rebuild rereads all eligible blocks; dashboard counts canonical kinds");
             store.BuildCatalog(w => new List<IndexEntry> { Entry("Moved") }, false, true);
             Check(Num(store.References("Other", 0, 10), "total_matches") == 0, "removed identities disappear from reverse index");
             var server = (McpServer)FormatterServices.GetUninitializedObject(typeof(McpServer));

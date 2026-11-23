@@ -11,6 +11,8 @@ vm.createContext(context);vm.runInContext(code,context);
   await context.runAction('build-index','建立索引');
   assert.equal(requests.at(-1).index_scope,scope);assert.equal(requests.at(-1).project_path,'fixture.ap17');
  }
+ await context.runAction('build-index','强制重读所选范围',true);
+ assert.equal(requests.at(-1).force_rebuild,true);assert.equal(requests[0].force_rebuild,false);
  assert.match(confirmations[2],/硬件/);assert.match(confirmations[3],/全部/);
  await context.runAction('compile','编译');assert.equal(requests.at(-1).index_scope,undefined);
  console.log('PASS: four UI scope requests, synchronized selectors, target preservation and non-index actions');

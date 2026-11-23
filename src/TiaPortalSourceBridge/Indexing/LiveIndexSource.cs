@@ -14,6 +14,22 @@ namespace TiaPortalSourceBridge.Indexing
         private bool hardwareFullSnapshotUnavailable;
         private ReflectionApi Api { get { return session.Api; } }
         internal LiveIndexSource(OpennessSession session) { this.session = session; }
+        internal static string SourceStamp(ReflectionApi api, object item, bool block)
+        {
+            // Partial timestamps from a protected object or older SDK cannot prove reuse.
+            try
+            {
+                if (!object.Equals(api.Get(item, "IsConsistent", false), true)) return "";
+                object modified = api.Get(item, "ModifiedDate", false), iface = api.Get(item, "InterfaceModifiedDate", false);
+                object code = block ? api.Get(item, "CodeModifiedDate", false) : modified;
+                if (!(modified is DateTime) || !(iface is DateTime) || !(code is DateTime)) return "";
+                var dates = new[] { (DateTime)modified, (DateTime)iface, (DateTime)code };
+                if (dates.Any(d => d == DateTime.MinValue)) return "";
+                return string.Join("|", dates.Select(d => d.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
+            catch (System.Reflection.TargetInvocationException) { return ""; }
+        }
+
         internal List<IndexEntry> Catalog(bool hardware, List<string> warnings)
         {
             var rows = new List<IndexEntry>();
@@ -21,8 +37,8 @@ namespace TiaPortalSourceBridge.Indexing
             foreach (string name in session.GetPlcDisplayNames())
             {
                 var plc = session.SelectPlc(name); var ops = new BlockOperations(session, plc);
-                foreach (var b in ops.GetCachedBlocks(true)) rows.Add(IndexEntry.Create("plc.block", name, b.GroupPath, b.Name, b.Language, Convert.ToString(b.Number)));
-                foreach (var b in ops.GetCachedTypes(true)) rows.Add(IndexEntry.Create("plc.type", name, b.GroupPath, b.Name, "UDT"));
+                foreach (var b in ops.GetCachedBlocks(true)) rows.Add(IndexEntry.Create("plc.block", name, b.GroupPath, b.Name, b.Language, Convert.ToString(b.Number), sourceStamp: SourceStamp(Api, b.Item, true)));
+                foreach (var b in ops.GetCachedTypes(true)) rows.Add(IndexEntry.Create("plc.type", name, b.GroupPath, b.Name, "UDT", sourceStamp: SourceStamp(Api, b.Item, false)));
                 CatalogTags(Api.Get(plc.Software, "TagTableGroup", false), "", name, rows);
             }
             foreach (var hmi in session.GetHmis())

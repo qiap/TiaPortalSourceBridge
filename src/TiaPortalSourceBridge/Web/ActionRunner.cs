@@ -181,7 +181,7 @@ namespace TiaPortalSourceBridge.Web
         public static bool StartAction(string action, string configPath, string projectPath, string plcName, out string busyAction)
         { ActionProgress task; return StartAction(action, configPath, projectPath, plcName, out busyAction, out task); }
 
-        public static bool StartAction(string action, string configPath, string projectPath, string plcName, out string busyAction, out ActionProgress task, string indexScope = "PLC")
+        public static bool StartAction(string action, string configPath, string projectPath, string plcName, out string busyAction, out ActionProgress task, string indexScope = "PLC", bool forceRebuild = false)
         {
             task = null;
             if (!new[] { "trust", "build-index", "export", "import", "compile" }.Contains(action)) throw new ArgumentException("不支持的操作。");
@@ -211,7 +211,7 @@ namespace TiaPortalSourceBridge.Web
                 _last = progress;
             }
 
-            Thread worker = new Thread(() => ExecuteAction(progress, action, configPath, projectPath, plcName, indexScope))
+            Thread worker = new Thread(() => ExecuteAction(progress, action, configPath, projectPath, plcName, indexScope, forceRebuild))
             {
                 IsBackground = true,
                 Name = "WebActionWorker-" + lane
@@ -303,7 +303,7 @@ namespace TiaPortalSourceBridge.Web
         internal static bool IsIndexScope(string scope)
         { return new[] { "PLC", "HMI", "Hardware", "All" }.Contains(scope); }
 
-        private static void ExecuteAction(ActionProgress progress, string action, string configPath, string projectPath, string plcName, string indexScope)
+        private static void ExecuteAction(ActionProgress progress, string action, string configPath, string projectPath, string plcName, string indexScope, bool forceRebuild)
         {
             string rootDir = Path.GetDirectoryName(Path.GetFullPath(configPath));
             string exePath = System.Reflection.Assembly.GetEntryAssembly().Location;
@@ -406,6 +406,7 @@ namespace TiaPortalSourceBridge.Web
                     string scriptPath = Path.Combine(rootDir, "Build-ProjectIndex.ps1");
                     string args = "-NoProfile -STA -ExecutionPolicy Bypass -File \"" + scriptPath + "\"";
                     args += " -Scope " + indexScope;
+                    if (forceRebuild) args += " -ForceRebuild";
                     AppendLog(action, "索引范围：" + indexScope);
                     if (!string.IsNullOrWhiteSpace(projectPath))
                         args += " -ProjectPath \"" + projectPath + "\"";

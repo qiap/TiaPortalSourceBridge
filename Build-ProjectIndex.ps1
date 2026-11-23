@@ -2,6 +2,7 @@
     [Parameter(Position=0)][string]$ProjectPath,
     [switch]$PauseOnCompletion,
     [switch]$Resume,
+    [switch]$ForceRebuild,
     [ValidateSet("PLC","HMI","Hardware","All")][string]$Scope="PLC",
     [ValidateRange(1,1000)][int]$BatchSize=25,
     [ValidateRange(100,60000)][int]$TimeBudgetMs=15000,
@@ -96,8 +97,9 @@ try {
     $ReportPath=[IO.Path]::GetFullPath($ReportPath)
     if($ReportPath -eq $project -or $ReportPath -eq $ConfigPath -or $ReportPath -eq $ExecutablePath){throw '报告路径不能覆盖工程、配置或主程序。'}
     if((Split-Path -Parent $ReportPath) -eq $indexDirectory -and ([IO.Path]::GetFileName($ReportPath) -in @('catalog.json','dirty.json','write.lock','query-cache.json'))){throw '报告路径不能覆盖索引内部文件。'}
+    if($Resume -and $ForceRebuild){throw '续建与强制重建不能同时选择。'}
     $kindFilter=switch($Scope){'PLC'{'plc.'};'HMI'{'hmi.'};'Hardware'{'hardware'};default{''}}
-    $report=[ordered]@{scope=$Scope;project_path=$project;started_at=[DateTimeOffset]::Now.ToString('o');mode=$(if($Resume){'resume'}else{'fresh'});completed=$false;partial=$false;total=0;ready=0;pending=0;errors=0;warnings=@();batches=@();failed_objects=@();failure='';index_directory=$indexDirectory;report_path=$ReportPath}
+    $report=[ordered]@{scope=$Scope;project_path=$project;started_at=[DateTimeOffset]::Now.ToString('o');mode=$(if($Resume){'resume'}elseif($ForceRebuild){'rebuild'}else{'incremental'});completed=$false;partial=$false;total=0;ready=0;pending=0;errors=0;warnings=@();batches=@();failed_objects=@();failure='';index_directory=$indexDirectory;report_path=$ReportPath}
     Write-Host ('工程：'+$project)
     Write-Host ('建立目录和 {0} 层内容索引；可用 -Resume 继续。' -f $Scope)
     $info=[Diagnostics.ProcessStartInfo]::new()
@@ -115,27 +117,36 @@ try {
     $init=Invoke-IndexRequest 'initialize' @{protocolVersion='2025-06-18';capabilities=@{};clientInfo=@{name='full-project-index-cli';version='1'}}
     $catalogTools=Invoke-IndexRequest 'tools/list' @{}
     if('tia_build_project_index' -notin $catalogTools.tools.name){throw '此主程序没有工程索引接口，请更新到3.0或更高版本。'}
-    $catalog=Invoke-IndexRequest 'tools/call' @{name='tia_build_project_index';arguments=@{project_path=$project;detail_level='catalog';refresh_catalog=(-not $Resume);include_hardware=$true;response_mode='compact'}}
+    $catalog=Invoke-IndexRequest 'tools/call' @{name='tia_build_project_index';arguments=@{project_path=$project;detail_level='catalog';refresh_catalog=(-not $Resume);force=[bool]$ForceRebuild;kind_filter=$kindFilter;include_hardware=$true;response_mode='compact'}}
     $status=$catalog.structuredContent
     $scopeStatus=Get-ScopeStatus $status
     foreach($key in @('total','ready','pending','errors')){$report[$key]=[int]$status.$key}
     $report.warnings=@($status.warnings)
     Write-Host ('工程目录：{0} 个对象；本次范围 {1}：{2} 个对象，开始分批读取。' -f $status.total,$Scope,$scopeStatus.total)
+    $report['reused_ready']=[int]$scopeStatus.ready
+    Write-Host ('当前范围可复用 {0} 项，待处理 {1} 项。' -f $scopeStatus.ready,$scopeStatus.pending)
+    $report['scope_status']=$scopeStatus
+    $reasonLabels=@{catalog_only='首次读取';missing_content='缓存缺失';forced_refresh='强制重建';marked_dirty='有工程写入';metadata_changed='块属性变更';no_comparable_stamp='缺少可比时间戳';stamp_changed='修改时间变化'}
     $batchLimit=[Math]::Max(100,([int]$status.total*2+10))
-    for($batch=1;$batch -le $batchLimit;$batch++) {
+    for($batch=1;$batch -le $batchLimit -and $scopeStatus.pending -gt 0;$batch++) {
         $reply=Invoke-IndexRequest 'tools/call' @{name='tia_build_project_index';arguments=@{project_path=$project;detail_level='content';kind_filter=$kindFilter;include_all_content=($Scope -eq 'All');max_objects=$BatchSize;time_budget_ms=$TimeBudgetMs;response_mode='compact'}}
         $data=$reply.structuredContent;$status=$data.status;$scopeStatus=Get-ScopeStatus $status
         foreach($key in @('total','ready','pending','errors')){$report[$key]=[int]$status.$key}
         $report.warnings=@($status.warnings)
         $report['scope_status']=$scopeStatus
-        $report.batches+=@{batch=$batch;updated=[int]$data.updated;failed=[int]$data.failed;ready=[int]$status.ready;pending=[int]$status.pending;execution_ms=$reply._meta.performance.execution_ms}
+        $readReasons=@($data.read_reasons.PSObject.Properties | Where-Object Name | ForEach-Object {
+            $label=$reasonLabels[$_.Name]; if(!$label){$label='待重新核对'}
+            '{0} {1}' -f $label,$_.Value
+        })
+        if($readReasons.Count){Write-Host ('读取原因：'+($readReasons -join '，'))}
+        $report.batches+=@{batch=$batch;read_reasons=$data.read_reasons;updated=[int]$data.updated;failed=[int]$data.failed;ready=[int]$status.ready;pending=[int]$status.pending;execution_ms=$reply._meta.performance.execution_ms}
         Write-Host ('[{0}] {1} 已索引 {2}/{3}，失败 {4}，本批新增 {5}。' -f $batch,$Scope,$scopeStatus.ready,$scopeStatus.total,$scopeStatus.errors,$data.updated)
         if([int]$scopeStatus.pending -eq 0 -or [int]$scopeStatus.pending -eq [int]$scopeStatus.errors){break}
         if(([int]$data.updated+[int]$data.failed) -eq 0){throw '本批没有取得进展，但仍有未完成对象；请查看索引状态后重试。'}
         if($batch -eq $batchLimit){throw '索引持续变化或批次数超出上限；已保留进度，可以 -Resume 继续。'}
     }
     # Query errors from the persistent catalog, including errors inherited by -Resume.
-    for($offset=0;$offset -lt [int]$status.total;$offset+=500) {
+    for($offset=0;$status.errors -gt 0 -and $offset -lt [int]$status.total;$offset+=500) {
         $tree=Invoke-IndexRequest 'tools/call' @{name='tia_get_project_tree';arguments=@{project_path=$project;offset=$offset;limit=500;response_mode='compact'}}
         foreach($item in @($tree.structuredContent.objects)) {
             if($item.state -eq 'error'){$report.failed_objects+=@{name=$item.name;kind=$item.kind;owner=$item.owner;group_path=$item.group_path;error=$item.error}}

@@ -67,7 +67,7 @@ namespace TiaPortalSourceBridge.Mcp
             string detail = StringArg(args, "detail_level");
             if (detail.Length > 0 && detail != "catalog" && detail != "content") throw new ArgumentException("detail_level 必须为 catalog 或 content。");
             bool refresh = BoolArg(args, "refresh_catalog", false);
-            if (!index.Exists || refresh) index.BuildCatalog(w => source().Catalog(BoolArg(args, "include_hardware", true), w), false, false, BoolArg(args, "include_hardware", true));
+            if (!index.Exists || refresh) index.BuildCatalog(w => source().Catalog(BoolArg(args, "include_hardware", true), w), name == "tia_build_project_index" && detail == "catalog" && BoolArg(args, "force", false), false, BoolArg(args, "include_hardware", true), kind);
             if (name == "tia_build_project_index")
             {
                 if (kind.Length == 0 && !BoolArg(args, "include_all_content", false)) kind = "plc.";

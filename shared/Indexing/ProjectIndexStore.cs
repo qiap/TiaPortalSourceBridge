@@ -66,7 +66,7 @@ namespace TiaPortalSourceBridge.Indexing
             Save(); if (File.Exists(DirtyFile)) File.Delete(DirtyFile);
         }
         // Scanning TIA and exporting content never hold the filesystem writer lock.
-        internal object BuildCatalog(Func<List<string>, List<IndexEntry>> scan, bool forceAllStale = false, bool reconcileOnly = false, bool includeHardware = true)
+        internal object BuildCatalog(Func<List<string>, List<IndexEntry>> scan, bool forceAllStale = false, bool reconcileOnly = false, bool includeHardware = true, string rebuildKind = "")
         {
             long beforeScan = Exists ? File.GetLastWriteTimeUtc(CatalogFile).Ticks : 0;
             string dirtyBeforeScan = DirtyRevision();
@@ -90,9 +90,20 @@ namespace TiaPortalSourceBridge.Indexing
                     row.content_hash = prior.content_hash; row.indexed_utc = prior.indexed_utc; row.error = prior.error; row.fingerprint = prior.fingerprint;
                     bool stamped = !string.IsNullOrEmpty(row.source_stamp) && row.source_stamp == prior.source_stamp;
                     bool metadata = row.language == prior.language && row.number == prior.number && row.object_namespace == prior.object_namespace;
-                    bool reuse = !forceAllStale && !Affected(dirty, row) && metadata && (stamped || reconcileOnly && string.IsNullOrEmpty(row.source_stamp));
+                    bool inScope = row.kind.StartsWith(rebuildKind, StringComparison.OrdinalIgnoreCase);
+                    bool forced = forceAllStale && inScope;
+                    bool dirtyObject = Affected(dirty, row);
+                    bool reuse = !forced && !dirtyObject && metadata && (stamped || (reconcileOnly || !inScope) && string.IsNullOrEmpty(row.source_stamp) && string.IsNullOrEmpty(prior.source_stamp));
                     row.state = prior.content_hash.Length == 0 ? "catalog_only" : reuse ? prior.state : "stale";
                     row.freshness = stamped && reuse ? "source_stamp_matched" : "unverified_snapshot";
+                    if (row.state == "stale" && !reuse)
+                    {
+                        if (forced) row.freshness = "forced_refresh";
+                        else if (dirtyObject) row.freshness = "marked_dirty";
+                        else if (!metadata) row.freshness = "metadata_changed";
+                        else row.freshness = string.IsNullOrEmpty(row.source_stamp) || string.IsNullOrEmpty(prior.source_stamp)
+                            ? "no_comparable_stamp" : "stamp_changed";
+                    }
                 }
                 catalog = new IndexCatalog { project_file = projectFile, portal_version = version, built_utc = DateTime.UtcNow.ToString("o"), objects = rows, warnings = warnings,
                     added = rows.Count(e => !old.ContainsKey(e.id)), removed = old.Keys.Except(rows.Select(e => e.id)).Count(), retained = rows.Count(e => old.ContainsKey(e.id)) };
@@ -106,6 +117,7 @@ namespace TiaPortalSourceBridge.Indexing
         {
             if (limit < 1 || limit > 1000) throw new ArgumentException("max_objects 必须在1..1000。");
             int updated = 0, reused = 0, failed = 0, conflicts = 0, attempted = 0;
+            var reasons = new Dictionary<string,int>();
             var errors = new List<object>(); var ids = selected.Select(e => e.id).Distinct().ToArray();
             var timer = Stopwatch.StartNew(); string stop = "completed";
             using (Lock()) { Load(); ConsumeDirty(); }
@@ -118,6 +130,10 @@ namespace TiaPortalSourceBridge.Indexing
                 if (attempted > 0 && timer.ElapsedMilliseconds >= timeBudgetMs) { stop = "time_budget"; break; }
                 string before = IndexJson.Serializer().Serialize(e), dirtyBefore = DirtyRevision();
                 string source = null; IndexContent content = null; Exception failure = null;
+                string reason = force ? "forced_refresh" : e.state == "stale" ? e.freshness : State(e, hydrationSnapshot);
+                int count;
+                reasons.TryGetValue(reason, out count);
+                reasons[reason] = count + 1;
                 attempted++;
                 try
                 {
@@ -145,7 +161,7 @@ namespace TiaPortalSourceBridge.Indexing
                     Save(); // Each completed export is a resumable checkpoint; the slow call happened outside this lock.
                 }
             }
-            return new { updated = updated, reused = reused, failed = failed, conflicts = conflicts, stop_reason = stop, elapsed_ms = timer.ElapsedMilliseconds, errors = errors.ToArray(), status = Status() };
+            return new { read_reasons = reasons, updated = updated, reused = reused, failed = failed, conflicts = conflicts, stop_reason = stop, elapsed_ms = timer.ElapsedMilliseconds, errors = errors.ToArray(), status = Status() };
         }
         internal IEnumerable<IndexEntry> Select(string kind, string owner, string group, string name)
         {
@@ -189,6 +205,21 @@ namespace TiaPortalSourceBridge.Indexing
             { All = dirty.all; Names = new HashSet<string>(dirty.names, StringComparer.OrdinalIgnoreCase); }
         }
         private QueryState Snapshot() { return new QueryState(Dirty()); }
+        internal object DashboardSummary()
+        {
+            var c = Load();
+            var snapshot = Snapshot();
+            var layers = c.objects.GroupBy(e => e.kind.Split('.')[0]).Select(group => {
+                var states = group.Select(e => State(e, snapshot)).ToArray();
+                return new { layer = group.Key, total = states.Length, ready = states.Count(s => s == "ready"),
+                    stale = states.Count(s => s == "stale"), errors = states.Count(s => s == "error") };
+            }).ToArray();
+            return new { has_index = true, project_file = c.project_file, portal_version = c.portal_version,
+                built_utc = c.built_utc, total_objects = c.objects.Count, layers,
+                blocks_count = c.objects.Count(e => e.kind == "plc.block"), types_count = c.objects.Count(e => e.kind == "plc.type"),
+                tags_count = c.objects.Count(e => e.kind == "plc.tags"), hmi_count = c.objects.Count(e => e.kind == "hmi.screens"), warnings = c.warnings };
+        }
+
         internal object Status() { return Status(Snapshot()); }
         private object Status(QueryState snapshot)
         {

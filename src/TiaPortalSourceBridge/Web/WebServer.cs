@@ -1301,25 +1301,8 @@ namespace TiaPortalSourceBridge.Web
 
                 try
                 {
-                    string jsonText = File.ReadAllText(catalogPath, Encoding.UTF8);
-                    IndexCatalog catalog = _json.Deserialize<IndexCatalog>(jsonText);
-
-                    var objects = catalog.objects ?? new List<IndexEntry>();
-                    var summary = new Dictionary<string, object>
-                    {
-                        { "has_index", true },
-                        { "project_file", catalog.project_file },
-                        { "portal_version", catalog.portal_version },
-                        { "built_utc", catalog.built_utc },
-                        { "total_objects", objects.Count },
-                        { "blocks_count", objects.Count(o => o.kind == "Block" || o.kind == "OB" || o.kind == "FB" || o.kind == "FC" || o.kind == "DB") },
-                        { "types_count", objects.Count(o => o.kind == "Type" || o.kind == "UDT") },
-                        { "tags_count", objects.Count(o => o.kind == "TagTable") },
-                        { "hmi_count", objects.Count(o => o.kind == "HMIScreen") },
-                        { "warnings", catalog.warnings ?? new List<string>() }
-                    };
-
-                    SendJson(response, 200, summary);
+                    var store = new ProjectIndexStore(activeProject, PortalVersions.FromProjectPath(activeProject));
+                    SendJson(response, 200, store.DashboardSummary());
                 }
                 catch (Exception ex)
                 {
@@ -1429,7 +1412,7 @@ namespace TiaPortalSourceBridge.Web
                     SendJson(response, 409, new { error = "工程或 PLC 目标信息无效，请刷新页面并重新选择目标。" }); return;
                 }
                 string busy; ActionProgress startedTask;
-                bool started = ActionRunner.StartAction(action, _configPath, activeProject, plcName, out busy, out startedTask, indexScope);
+                bool started = ActionRunner.StartAction(action, _configPath, activeProject, plcName, out busy, out startedTask, indexScope, map.ContainsKey("force_rebuild") && object.Equals(map["force_rebuild"], true));
                 if (started)
                 {
                     SendJson(response, 200, new Dictionary<string, object>

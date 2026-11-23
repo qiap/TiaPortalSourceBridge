@@ -925,7 +925,7 @@
               <select id="indexScopeQuick" aria-label="索引范围" onchange="setIndexScope(this.value)">
                 <option value="PLC">PLC</option><option value="HMI">HMI</option><option value="Hardware">硬件</option><option value="All">全部</option>
               </select>
-              <button class="btn btn-sm btn-primary" onclick="runAction('build-index', '建立工程索引')">建立索引</button>
+              <button class="btn btn-sm btn-primary" onclick="runAction('build-index', '增量更新工程索引')">增量更新</button>
             </div>
           </div>
         </div>
@@ -1110,9 +1110,11 @@
             <select id="indexScopeDetail" aria-label="索引范围" onchange="setIndexScope(this.value)">
               <option value="PLC">PLC</option><option value="HMI">HMI</option><option value="Hardware">硬件</option><option value="All">全部</option>
             </select>
-            <button class="btn btn-sm btn-primary" onclick="runAction('build-index', '重新建立索引')">重新建立索引</button>
+            <button class="btn btn-sm btn-primary" onclick="runAction('build-index', '增量更新索引')">增量更新</button>
+            <button class="btn btn-sm" onclick="runAction('build-index', '强制重读所选范围', true)">强制重建</button>
           </div>
         </div>
+        <p id="indexCoverage" class="metric-desc" aria-live="polite"></p>
         <div class="grid-4" id="indexStatsGrid" style="margin-bottom: 0;">
           <div><span class="metric-desc">总对象数:</span> <b id="idxTotal">--</b></div>
           <div><span class="metric-desc">程序块 (Blocks):</span> <b id="idxBlocks">--</b></div>
@@ -1123,7 +1125,7 @@
 
       <div class="card">
         <div class="search-bar">
-          <input type="text" class="search-input" id="indexSearchInput" placeholder="输入名称、组路径或符号关键字搜索（例如 DB_OP275、Manual、Motor）..." oninput="onSearchIndex()">
+          <input type="text" class="search-input" id="indexSearchInput" placeholder="输入对象名称、组路径或所属设备搜索（例如 DB_OP275、Manual、Motor）..." oninput="onSearchIndex()">
         </div>
         <div class="filter-pills">
           <div class="pill active" onclick="setKindFilter('')">全部</div>
@@ -1507,7 +1509,9 @@
         if (!res.ok) throw new Error('状态读取失败：HTTP ' + res.status);
         const data = await res.json();
         if (ticket !== statusRequestSerial) return;
+        const priorProject = currentStatus.active_project || currentStatus.project_path;
         currentStatus = data;
+        if (priorProject !== (data.active_project || data.project_path) && document.getElementById('tab-index').classList.contains('active')) loadIndexSummary();
         window.dispatchEvent(new CustomEvent("bridge-target-change"));
         window.dispatchEvent(new CustomEvent("bridge-status", {detail:{ok:true}}));
         if (window.ioTargetChanged) window.ioTargetChanged();
@@ -1604,9 +1608,9 @@
         const idxStatus = document.getElementById('indexStatusVal');
         const idxBadge = document.getElementById('indexBadge');
         if (data.has_index) {
-          idxStatus.textContent = '已就绪';
+          idxStatus.textContent = '已建立目录';
           idxBadge.className = 'badge badge-green';
-          idxBadge.textContent = 'Ready';
+          idxBadge.textContent = '有快照';
         } else {
           idxStatus.textContent = '未建立';
           idxBadge.className = 'badge badge-amber';
@@ -1616,6 +1620,10 @@
         // Action status
         if (data.current_action) {
           const act = data.current_action;
+          if (act.actionName === 'build-index' && act.status !== 'running' && act.task_id && lastIndexTask !== act.task_id) {
+            lastIndexTask = act.task_id;
+            if (document.getElementById('tab-index').classList.contains('active')) loadIndexSummary();
+          }
           const badge = document.getElementById('actionStatusBadge');
           if (act.status === 'running') {
             badge.textContent = '执行中: ' + act.actionName;
@@ -1665,7 +1673,7 @@
       ['indexScopeQuick', 'indexScopeDetail'].forEach(id => { document.getElementById(id).value = value; });
     }
 
-    async function runAction(action, label) {
+    async function runAction(action, label, forceRebuild = false) {
       const indexScope = action === 'build-index' ? document.getElementById('indexScopeQuick').value : undefined;
       if (indexScope) label += '（' + ({PLC:'PLC',HMI:'HMI',Hardware:'硬件',All:'全部'})[indexScope] + '）';
       const target = currentStatus && {project_path: currentStatus.active_project || currentStatus.project_path, plc_name: currentStatus.target_plc, target_token: currentStatus.target_token};
@@ -1676,7 +1684,7 @@
         const res = await fetch('/api/action/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(Object.assign({action: action, index_scope: indexScope}, target || {}))
+          body: JSON.stringify(Object.assign({action: action, index_scope: indexScope, force_rebuild: indexScope ? forceRebuild : undefined}, target || {}))
         });
         const data = await res.json();
         if (!data.success) {
@@ -1688,10 +1696,20 @@
       }
     }
 
+    let indexSummaryRequest = 0, lastIndexTask = '';
     async function loadIndexSummary() {
+      const request = ++indexSummaryRequest;
+      const coverage = document.getElementById('indexCoverage');
+      coverage.textContent = '正在读取目录…';
       try {
         const res = await fetch('/api/index/summary');
         const s = await res.json();
+        if (request !== indexSummaryRequest) return;
+        if (!res.ok) throw Error(s.error || '目录读取失败');
+        const names = { plc: 'PLC', hmi: 'HMI', hardware: '硬件' };
+        coverage.textContent = s.has_index ? (s.layers || []).map(l =>
+          (names[l.layer] || l.layer) + ' 已读取 ' + l.ready + '/' + l.total + '，待更新 ' + l.stale +
+          '，待读取 ' + (l.total - l.ready - l.stale - l.errors) + '，失败 ' + l.errors).join(' ｜ ') || '目录为空' : '尚未建立目录';
         if (s.has_index) {
           document.getElementById('idxTotal').textContent = s.total_objects;
           document.getElementById('idxBlocks').textContent = s.blocks_count;
@@ -1705,7 +1723,9 @@
         }
         onSearchIndex();
       } catch (err) {
-        console.error(err);
+        if (request !== indexSummaryRequest) return;
+        coverage.textContent = err.message;
+        for (const id of ['idxTotal','idxBlocks','idxTypes','idxTags']) document.getElementById(id).textContent = '—';
       }
     }
 

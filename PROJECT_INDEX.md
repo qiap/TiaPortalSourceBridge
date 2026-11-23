@@ -81,7 +81,8 @@ MCP `initialize.instructions` 和工具说明提供以下流程，`tia_connect` 
 
 对象状态包括 `catalog_only/ready/stale/error/missing_content`，同时返回 `indexed_utc/content_hash/error` 和整体 ready/pending/errors。
 
-- 索引中的 ready 表示对应内容快照已经解析，不等于一直追踪博途 UI 的实时状态。博途手动修改或外部工具修改后，使用 `refresh_catalog=true` 重新扫描并把原内容标记待刷新，或对明确范围使用 `force=true`。
+- 看板“增量更新”先核对目录。V16–V20 共用引擎读取 PLC 块的修改、代码和接口时间，以及 UDT 的修改和接口时间。时间完整且与基线一致、对象一致性检查通过、关键属性相同且没有写入失效标记时可复用。旧索引首次更新需建立基线。变量表等缺少可比时间的对象会重新读取。
+- “强制重建”重新读取所选范围，命令行对应 `-ForceRebuild`。`-Resume` 从已有目录继续。覆盖数量表示已解析的快照；手动修改工程后需要更新。每批读取原因和数量写入建索引报告。
 - 可定位的工具写入按对象名称标记失效，未知范围则全量失效。连接和改变对象身份的写入后会重新核对目录，删除不存在的对象；目录不变只保留内容覆盖，不证明快照实时有效。`freshness` 区分 `unverified_snapshot/live_read_snapshot/source_stamp_matched`。V21 可靠时间戳变化会触发刷新。
 - 导出失败或块不一致时记录该对象错误，继续其他对象；默认不反复重试错误对象。修复后指定 `name_filter` 和 `force=true` 重试，不会为了索引自动编译。
 - 普通 `tia_read_block`、含 XML 的 GRAPH 读取和含 XML 的 HMI 读取会复用本次内容更新已有目录中的对象，无额外导出。源码单读/批读（含 UDT）同样积累；批量 XML 导入直接复用内部回读，即使批次部分失败也处理已读回对象，不追加 Openness 导出。没有 XML 或源码的摘要读取不会积累内容。
