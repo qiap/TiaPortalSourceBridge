@@ -786,6 +786,7 @@ namespace TiaPortalSourceBridge.Mcp
                     ImportResult result = new PlcImporter(config, session).Import(plc);
                     plc.InvalidateBlockCache();
                     plc.InvalidateTypeCache();
+                    plc.InvalidateTagTableCache();
                     foreach (HmiContext hmi in session.GetHmis())
                     {
                         ImportResult hmiResult = new HmiImporter(config, session.Api).Import(hmi, null, () => {

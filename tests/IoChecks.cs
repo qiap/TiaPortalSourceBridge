@@ -32,6 +32,88 @@ internal static class IoChecks
         using(response) using(var memory = new MemoryStream()) { Check((int)response.StatusCode == expected, path + " status"); response.GetResponseStream().CopyTo(memory); bytes = memory.ToArray(); }
         Check(thread.Join(5000) && error == null, "HTTP response completes"); return bytes;
     }
+    static Dictionary<string, object> ReadJobJson(WebServer server, HttpListener listener, string url, string endpoint, string id)
+    {
+        var bytes = Request(server, listener, url, "/api/io/" + endpoint + "?id=" + id, null, 200);
+        return IndexJson.Serializer().Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(bytes));
+    }
+    static void VerifyProgressiveRead(WebServer server, HttpListener listener, string url, string root)
+    {
+        string dir = Path.Combine(root, "progressive"); Directory.CreateDirectory(dir);
+        string project = Path.Combine(dir, "Fixture.ap17"); File.WriteAllText(project, "fixture");
+        var store = new ProjectIndexStore(project, "V17");
+        var entries = Enumerable.Range(0, 32).Select(i => IndexEntry.Create("plc.block", "PLC", "Group", "DB" + i, "DB", (100 + i).ToString())).ToList();
+        entries.Add(IndexEntry.Create("plc.tags", "PLC", "IO", "Tags"));
+        const string header = "<Document><Engineering version='V17'/>";
+        string tags = header + "<SW.Tags.PlcTagTable><AttributeList><Name>Tags</Name></AttributeList><ObjectList>" +
+            string.Concat(Enumerable.Range(0, 256).Select(i => "<SW.Tags.PlcTag><AttributeList><Name>Input" + i + "</Name><DataTypeName>Bool</DataTypeName><LogicalAddress>%I" + (i / 8) + "." + (i % 8) + "</LogicalAddress></AttributeList></SW.Tags.PlcTag>")) +
+            "</ObjectList></SW.Tags.PlcTagTable></Document>";
+        string members = string.Concat(Enumerable.Range(0, 24).Select(i => "<Member Name='Bit" + i + "' Datatype='Bool'/>"));
+        store.BuildCatalog(w => entries);
+        store.Hydrate(store.Load().objects, e => e.kind == "plc.tags" ? tags :
+            header + "<SW.Blocks.GlobalDB><AttributeList><Name>" + e.name + "</Name><Number>" + e.number + "</Number><Interface><Sections><Section Name='Static'>" + members +
+            "</Section></Sections></Interface></AttributeList></SW.Blocks.GlobalDB></Document>", 100, false, 60000);
+        var jobs = (IDictionary)typeof(WebServer).GetField("ioJobs", Flags).GetValue(server);
+        var jobType = typeof(WebServer).GetNestedType("IoJob", BindingFlags.NonPublic);
+        Func<string, bool, object> create = (id, publish) => {
+            var instance = Activator.CreateInstance(jobType, true);
+            jobType.GetField("id").SetValue(instance, id); jobType.GetField("project").SetValue(instance, project);
+            jobType.GetField("plc").SetValue(instance, "PLC"); jobType.GetField("cached").SetValue(instance, true);
+            jobType.GetField("publishPoints").SetValue(instance, publish); jobs[id] = instance;
+            return instance;
+        };
+        var read = typeof(WebServer).GetMethod("ReadIo", Flags);
+        var task = create("progress", true);
+        var initial = ReadJobJson(server, listener, url, "status", "progress");
+        Check(!(bool)initial["data_available"] && (int)initial["data_version"] == 0, "no partial data during tag acquisition");
+        IoSnapshot frozen = null;
+        Action<string> inspect = message => {
+            frozen = (IoSnapshot)jobType.GetField("preview").GetValue(task);
+            var status = ReadJobJson(server, listener, url, "status", "progress");
+            Check((string)status["state"] == "reading" && (bool)status["data_available"] && (int)status["data_version"] == 1 && (bool)status["references_pending"], "real cached job publishes tags before scanning blocks");
+            var page = ReadJobJson(server, listener, url, "data", "progress&view=points&area=I&page=2");
+            Check((int)page["data_version"] == 1 && (int)page["page"] == 2 && (int)page["total"] == 256, "preview is pageable and filterable");
+            var first = IoTable.Maps(page, "rows").First();
+            Check(first["reference_count"] == null && page["points_read_utc"] != null && page["read_completed_utc"] == null, "partial evidence and times are explicitly marked");
+            Request(server, listener, url, "/api/io/references?id=progress&row=" + first["id"], null, 409);
+            Request(server, listener, url, "/api/io/export?id=progress", null, 409);
+            Request(server, listener, url, "/api/io/cylinder-blocks?id=progress", null, 409);
+            Check(jobType.GetField("result").GetValue(task) == null, "preview is never a completed write baseline");
+        };
+        jobType.GetField("report").SetValue(task, inspect);
+        read.Invoke(server, new[] {task});
+        var final = ReadJobJson(server, listener, url, "data", "progress");
+        var done = ReadJobJson(server, listener, url, "status", "progress");
+        Check((int)done["data_version"] == 2 && !(bool)done["references_pending"] && (string)done["state"] == "completed" && done["read_completed_utc"] != null, "completion publishes final evidence and timestamp");
+        Check((int)final["total_all"] == 1024 && frozen.rows.Count == 256 && jobType.GetField("preview").GetValue(task) == null, "in-flight readers retain stable preview after promotion");
+        var result = (IoSnapshot)jobType.GetField("result").GetValue(task);
+        var point = result.rows.First(r => r.id == frozen.rows[0].id); point.references.Add(new IoReference()); point.comment = "mutated final";
+        Check(frozen.rows[0].references.Count == 0 && frozen.rows[0].comment != point.comment && frozen.points_read_utc == result.points_read_utc, "mutable working rows and reference lists never leak into preview");
+        var broken = create("broken", true);
+        jobType.GetField("report").SetValue(broken, (Action<string>)(message => { throw new IOException("fixture interruption"); }));
+        try { read.Invoke(server, new[] {broken}); throw new Exception("expected fixture interruption"); }
+        catch (TargetInvocationException ex) { Check(ex.InnerException is IOException, "fixture interrupted after publishing"); }
+        var failed = ReadJobJson(server, listener, url, "status", "broken");
+        Check((string)failed["state"] == "failed" && !(bool)failed["data_available"] && (int)failed["data_version"] == 0, "failed job revokes preview");
+        Request(server, listener, url, "/api/io/data?id=broken", null, 409);
+
+        if (Environment.GetEnvironmentVariable("TIA_IO_PREVIEW_BENCH") != "1") return;
+        var old = new List<double>(); var early = new List<double>(); var full = new List<double>();
+        for (int pass = 0; pass < 6; pass++) {
+            foreach (bool publish in pass % 2 == 0 ? new[] {false, true} : new[] {true, false}) {
+                var bench = create("bench", publish); var clock = System.Diagnostics.Stopwatch.StartNew();
+                double firstPageMs = 0;
+                jobType.GetField("report").SetValue(bench, (Action<string>)(message => firstPageMs = clock.Elapsed.TotalMilliseconds));
+                read.Invoke(server, new[] {bench}); clock.Stop();
+                if (pass == 0) continue; // Warm caches before comparing both publication policies.
+                if (publish) { early.Add(firstPageMs); full.Add(clock.Elapsed.TotalMilliseconds); }
+                else old.Add(clock.Elapsed.TotalMilliseconds);
+            }
+        }
+        old.Sort(); early.Sort(); full.Sort();
+        Console.WriteLine("I/O preview benchmark: local source cache, 256 native tags + 32 DBs x 24 Bool, median of 5; final-only first_available_ms={0:F1}; progressive first_available_ms={1:F1}, completed_ms={2:F1} (server publication, excludes browser polling).", old[2], early[2], full[2]);
+    }
+
     static void VerifyByteMapping()
     {
         var fc = IndexEntry.Create("plc.block","PLC","Area/Station","Map","LAD","1");
@@ -171,6 +253,7 @@ internal static class IoChecks
             var server=new WebServer(config,port); var listener=(HttpListener)typeof(WebServer).GetField("_listener",Flags).GetValue(server); listener.Start();
             try {
                 string url="http://127.0.0.1:"+port;
+                VerifyProgressiveRead(server,listener,url,root);
                 Request(server,listener,url,"/api/io/read","{}",409);
                 Request(server,listener,url,"/api/io/read","{}",403,"https://foreign.example");
                 Request(server,listener,url,"/api/io/export?id=unknown",null,404);

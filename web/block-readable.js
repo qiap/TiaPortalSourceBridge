@@ -14,9 +14,51 @@
       if(data.view){if(data.view.coverage==='partial'||data.view.warnings?.length)body.append(n('p','局部覆盖：未覆盖逻辑保留原文，不能视为完整等价程序。 '+(data.view.warnings||[]).join(' '),'evidence-warning'));
         for(const network of data.view.networks||[]){const card=n('section',null,'network-card');card.append(n('h4','网络 '+network.network+' · '+(network.title||'无标题')),n('p',network.comment||''),n('small','CompileUnit: '+network.compile_unit_id));logic(card,network.logic);card.append(details('节点与端口连接',network.logic));body.append(card);}body.append(details('完整可读文本',data.readable_text||''));
       }else body.append(n('pre',data.source||data.xml||'没有返回源码','source-code'));
-    }catch(e){if(ticket===serial)note.textContent=e.message;}finally{busy=false;controls();}}
-  function open(entry){if(busy){note.textContent='正在读取当前块，请完成后再选择其它块。';return;}if(entry.owner&&entry.owner!==window.BridgeUI.target().plc_name){panel.hidden=false;body.replaceChildren();note.textContent='此索引对象属于 '+entry.owner+'，请先在顶栏切换到对应 PLC。';selected=null;controls();return;}selected=entry;panel.hidden=false;offset=0;next=null;load(0);panel.scrollIntoView({block:'nearest'});}
-  function search(kind=''){clearTimeout(timer);const ticket=++searchSerial,scope=W.key();timer=setTimeout(async()=>{const tbody=$('indexTableBody');tbody.replaceChildren();const pending=n('tr'),cell=n('td','正在检索工程索引…');cell.colSpan=6;pending.append(cell);tbody.append(pending);try{const response=await fetch('/api/index/search?'+new URLSearchParams({q:$('indexSearchInput').value.trim(),kind}),{cache:'no-store'});const entries=await response.json();if(ticket!==searchSerial||scope!==W.key())return;if(!response.ok||!Array.isArray(entries))throw Error(entries.error||'索引读取失败');tbody.replaceChildren();for(const entry of entries){const row=n('tr');row.append(n('td',entry.kind));const name=n('td');if(entry.kind==='plc.block'){const b=button('',entry.name,()=>open(entry));b.classList.add('link-button');name.append(b);}else name.textContent=entry.name;row.append(name,n('td',entry.group||''),n('td',entry.language||'—'),n('td',entry.number||'—'),n('td',entry.state||'catalog_only'));tbody.append(row);}if(!entries.length){const row=n('tr'),td=n('td','未找到匹配的工程资产。');td.colSpan=6;row.append(td);tbody.append(row);}}catch(e){if(ticket!==searchSerial||scope!==W.key())return;const row=n('tr'),td=n('td',e.message);td.colSpan=6;row.append(td);tbody.replaceChildren(row);}},250);}
+    }catch(e){if(ticket===serial)note.textContent=e.message;}finally{if(ticket===serial){busy=false;controls();}}}
+  const declarations=W.section('indexDeclarations','索引声明',$('tab-index'));
+  const copyNote=n('p',null,'workspace-note');
+  copyNote.setAttribute('role','status');
+  $('indexTableBody').closest('table').after(copyNote);
+  declarations.hidden=true;
+  let declarationTicket=0;
+  async function showDeclarations(entry,start=0){
+    ++serial;
+    busy=false;
+    selected=null;
+    controls();
+    const ticket=++declarationTicket,binding=window.BridgeUI.target(),scope=W.key();
+    panel.hidden=true;
+    declarations.hidden=false;
+    const heading=n('h3',entry.name+' · '+(entry.kind==='plc.type'?'UDT 成员':'变量表声明'));
+    declarations.replaceChildren(heading,n('p','正在读取索引声明…'));
+    try{
+      if(entry.owner!==binding.plc_name)throw Error('此对象属于 '+entry.owner+'，请先切换 PLC。');
+      const query=new URLSearchParams({...binding,id:entry.id,hash:entry.content_hash,offset:start});
+      const response=await fetch('/api/index/declarations?'+query,{cache:'no-store'});
+      const page=await response.json();
+      if(ticket!==declarationTicket||scope!==W.key())return;
+      if(!response.ok)throw Error(page.error||'索引声明读取失败。');
+      const count=page.items.length;
+      declarations.replaceChildren(heading,evidence(page));
+      if(!count){declarations.append(n('p','当前快照未记录声明。'));return;}
+      declarations.append(W.table(['声明','索引位置'],page.items.map(f=>[f.text,f.location])));
+      const controls=n('div',null,'workbench-actions');
+      const prev=button('','上一页',()=>showDeclarations(entry,Math.max(0,start-100)));
+      const next=button('','下一页',()=>showDeclarations(entry,start+count));
+      prev.disabled=!start;next.disabled=start+count>=page.total;
+      controls.append(prev,n('span',(start+1)+'–'+(start+count)+' / '+page.total),next);
+      declarations.append(controls);
+    }catch(error){
+      if(ticket===declarationTicket&&scope===W.key())declarations.replaceChildren(heading,n('p',error.message));
+    }
+  }
+  function copyPath(entry){
+    const path=[entry.owner,entry.unit_name,entry.group,entry.object_namespace,entry.name]
+      .filter(value=>value&&value!=='/').map(value=>value.replace(/^\/+|\/+$/g,'')).join('/');
+    return window.BridgeUI.copyText(path).then(()=>{copyNote.textContent='已复制 '+path;},()=>{copyNote.textContent='请手动复制 '+path;});
+  }
+  function open(entry){declarationTicket++;declarations.hidden=true;if(busy){note.textContent='正在读取当前块，请完成后再选择其它块。';return;}if(entry.owner&&entry.owner!==window.BridgeUI.target().plc_name){panel.hidden=false;body.replaceChildren();note.textContent='此索引对象属于 '+entry.owner+'，请先在顶栏切换到对应 PLC。';selected=null;controls();return;}selected=entry;panel.hidden=false;offset=0;next=null;load(0);panel.scrollIntoView({block:'nearest'});}
+  function search(kind=''){clearTimeout(timer);const ticket=++searchSerial,scope=W.key();timer=setTimeout(async()=>{const tbody=$('indexTableBody');tbody.replaceChildren();const pending=n('tr'),cell=n('td','正在检索工程索引…');cell.colSpan=7;pending.append(cell);tbody.append(pending);try{const response=await fetch('/api/index/search?'+new URLSearchParams({q:$('indexSearchInput').value.trim(),kind}),{cache:'no-store'});const entries=await response.json();if(ticket!==searchSerial||scope!==W.key())return;if(!response.ok||!Array.isArray(entries))throw Error(entries.error||'索引读取失败');tbody.replaceChildren();for(const entry of entries){const row=n('tr');row.append(n('td',entry.kind));const name=n('td');if(entry.kind==='plc.block'||(entry.state==='ready'&&['plc.type','plc.tags'].includes(entry.kind))){const b=button('',entry.name,()=>entry.kind==='plc.block'?open(entry):showDeclarations(entry));b.classList.add('link-button');name.append(b);}else name.textContent=entry.name;row.append(name,n('td',entry.group||''),n('td',entry.language||'—'),n('td',entry.number||'—'),n('td',entry.state||'catalog_only'));const action=n('td');action.append(button('','复制路径',()=>copyPath(entry)));row.append(action);tbody.append(row);}if(!entries.length){const row=n('tr'),td=n('td','未找到匹配的工程资产。');td.colSpan=7;row.append(td);tbody.append(row);}}catch(e){if(ticket!==searchSerial||scope!==W.key())return;const row=n('tr'),td=n('td',e.message);td.colSpan=7;row.append(td);tbody.replaceChildren(row);}},250);}
   $('blockReadMode').onchange=$('blockReadFormat').onchange=()=>load(0);
-  W.bind(panel,()=>{serial++;searchSerial++;selected=null;panel.hidden=true;body.replaceChildren();controls();});window.IndexBrowser={search,open};controls();
+  W.bind(panel,()=>{serial++;searchSerial++;declarationTicket++;clearTimeout(timer);busy=false;$('indexTableBody').replaceChildren();declarations.hidden=true;declarations.replaceChildren();copyNote.textContent='';selected=null;panel.hidden=true;body.replaceChildren();controls();});window.IndexBrowser={search,open};controls();
 })();

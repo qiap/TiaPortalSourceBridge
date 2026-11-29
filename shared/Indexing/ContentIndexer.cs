@@ -54,16 +54,33 @@ namespace TiaPortalSourceBridge.Indexing
         {
             XmlDocument doc;
             var c = Identity(xml, out doc);
-            var ids = doc.SelectNodes("//*[@ID]").Cast<XmlElement>().GroupBy(e => e.GetAttribute("ID")).ToDictionary(g => "#" + g.Key, g => g.First());
+            Dictionary<string, XmlElement> ids = null;
             Func<XmlNode, string> value = p => {
                 var literal = p.SelectSingleNode("AttributeList/Value"); if (literal != null) return literal.InnerText;
                 var link = p.SelectSingleNode("LinkList/Value"); if (link == null) return "";
-                string name = Child(link, "Name"); XmlElement target;
-                return name.Length > 0 ? name : ids.TryGetValue(Attr(link, "TargetID"), out target) ? Child(target.SelectSingleNode("AttributeList"), "Name") : Attr(link, "TargetID");
+                string name = Child(link, "Name");
+                if (name.Length > 0) return name;
+                string targetId = Attr(link, "TargetID");
+                if (targetId.Length == 0) return "";
+                if (ids == null)
+                {
+                    ids = new Dictionary<string, XmlElement>(StringComparer.Ordinal);
+                    foreach (XmlElement element in doc.SelectNodes("//*[@ID]"))
+                    {
+                        string key = "#" + element.GetAttribute("ID");
+                        if (!ids.ContainsKey(key)) ids.Add(key, element);
+                    }
+                }
+                XmlElement target;
+                return ids.TryGetValue(targetId, out target) ? Child(target.SelectSingleNode("AttributeList"), "Name") : targetId;
             };
             foreach (XmlElement m in doc.SelectNodes("/Document/*[starts-with(local-name(),'SW.')]/AttributeList/Interface//*[local-name()='Member']"))
             {
-                string path = string.Join(".", m.SelectNodes("ancestor-or-self::*[local-name()='Member']").Cast<XmlElement>().Select(e => ComponentName(e.GetAttribute("Name"))));
+                var components = new List<string>();
+                for (XmlNode current = m; current != null; current = current.ParentNode)
+                    if (current.LocalName == "Member") components.Add(ComponentName(Attr(current, "Name")));
+                components.Reverse();
+                string path = string.Join(".", components);
                 string type = m.GetAttribute("Datatype"), comment = string.Join("; ", m.SelectNodes("*[local-name()='Comment']/*").Cast<XmlNode>().Select(n => n.InnerText));
                 Fact(c, "member", m, path + " : " + type + " = " + Child(m, "StartValue") + (comment.Length > 0 ? " // " + comment : ""));
                 var fields = m.SelectNodes("*[local-name()='Sections']/*[local-name()='Section']/*[local-name()='Member']").Cast<XmlElement>().ToArray();

@@ -31,6 +31,28 @@ class WorkbenchServerChecks
         Directory.CreateDirectory(root);string project=Path.Combine(root,"A.ap17"),other=Path.Combine(root,"B.ap17"),config=Path.Combine(root,"config.json");File.WriteAllText(project,"");File.WriteAllText(other,"");File.WriteAllText(config,CylinderWritePipeline.Json().Serialize(D("projectPath",project,"sourceDirectory",root,"tiaPortalVersion","V17")));
         var probe=new TcpListener(IPAddress.Loopback,0);probe.Start();int port=((IPEndPoint)probe.LocalEndpoint).Port;probe.Stop();var server=new WebServer(config,port);var listener=(HttpListener)Field(server,"_listener");listener.Start();string url="http://127.0.0.1:"+port;
         var targets=(ActionTarget)Field(server,"actionTargets");var target=D("project_path",project,"plc_name","PLC","target_token",targets.Sign(project,"PLC"));Dictionary<string,object> received=null;string lastOperation=null;
+        bool sta=false;
+        string chosen=WebServer.RunProjectPicker(true,project,delegate(string previous) {
+            sta=Thread.CurrentThread.GetApartmentState()==ApartmentState.STA;
+            return previous;
+        });
+        Check(sta && chosen==project,"file picker uses independent STA and preserves path");
+        Check(WebServer.RunProjectPicker(true,project,p=>null)=="","cancel leaves empty path");
+        bool blocked=false;
+        try { WebServer.RunProjectPicker(false,project,p=>{throw new Exception("unexpected chooser");}); }
+        catch(InvalidOperationException) { blocked=true; }
+        Check(blocked,"headless service declines picker before creating a dialog");
+        string invalidProject=Path.Combine(root,"readme.txt");
+        File.WriteAllText(invalidProject,"test");
+        string recentFile=Path.Combine(root,"recent.json");
+        string priorSettings=File.Exists(recentFile)?File.ReadAllText(recentFile):null;
+        Request(server,listener,url,"/api/project/switch",D("project_path",invalidProject),400);
+        Check((File.Exists(recentFile)?File.ReadAllText(recentFile):null)==priorSettings,"invalid selection preserves recent project");
+        Check(((TiaPortalSourceBridge.Configuration.AppConfig)Field(server,"_config")).ProjectPath==project,"invalid selection preserves active project");
+        Request(server,listener,url,"/api/project/browse",null,405,null,"GET");
+        Request(server,listener,url,"/api/project/browse",D(),403,"http://outside.invalid");
+        Request(server,listener,url,"/api/index/declarations",null,409,null,"GET");
+        Request(server,listener,url,"/api/index/declarations",null,403,"http://outside.invalid","GET");
         WebServer.WorkbenchTestCall=(op,a)=>{Interlocked.Increment(ref calls);lastOperation=op;received=new Dictionary<string,object>(a);object result;
             if(op=="block-read")result=D("ok",true,"source_kind","index_cache","freshness","known_stale");
             else if(op=="compare")result=D("total_pairs",0,"items",new object[0]);

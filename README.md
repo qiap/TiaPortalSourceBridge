@@ -314,6 +314,7 @@ EXE 安装包、ZIP 免安装包和 SHA-256 校验文件输出到 `artifacts/ins
 | [在线监视](ONLINE_README.md) | 通信通道、采样记录和仿真测试入口 |
 | [仿真](SIMULATION.md) | PLCSIM / PLCSIM Advanced 使用方式 |
 | [工艺模板](PROCESS_LIBRARY.md) | 资料检索与参数化模板 |
+| [4.16.0 增量优化](docs/Incremental-4.16.0.md) | 变量表、XML 索引、看板日志、I/O 首屏和检索操作的变化及复测方法 |
 | [4.16.0 稳定性专项](docs/Stability-4.16.0.md) | 请求调度、索引一致性、现场验证和测试边界 |
 | [性能说明](PERFORMANCE.md) | 批量处理、缓存及测量方式 |
 

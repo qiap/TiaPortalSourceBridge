@@ -62,5 +62,5 @@
     // Disable this preview even when the response is lost; the same request is never replayed.
     plan=null;el('tagReviewConfirm').checked=false;const result=await request('apply',{id,fingerprint,confirm:true});if(valid()){message('已提交，正在执行…');poll(result.id,generation,key());}
   });};
-  sync();setInterval(sync,750);
+  (window.BridgeUI || window.DashboardPanels).watch('tagReviewPreview',sync);
 })();

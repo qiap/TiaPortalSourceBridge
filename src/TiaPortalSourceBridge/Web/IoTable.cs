@@ -40,6 +40,12 @@ namespace TiaPortalSourceBridge.Web
         public string origin { get; set; }
         public List<IoReference> references { get; set; }
         public IoRow() { references = new List<IoReference>(); }
+        internal IoRow CopyPoint()
+        {
+            var copy = (IoRow)MemberwiseClone();
+            copy.references = new List<IoReference>();
+            return copy;
+        }
     }
     internal sealed class IoSnapshot
     {
@@ -50,6 +56,7 @@ namespace TiaPortalSourceBridge.Web
         public string project_path { get; set; }
         public string plc_name { get; set; }
         public string read_started_utc { get; set; }
+        public string points_read_utc { get; set; }
         public string read_completed_utc { get; set; }
         public int tables_total { get; set; }
         public int tables_read { get; set; }

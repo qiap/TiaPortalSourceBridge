@@ -23,7 +23,7 @@ namespace TiaPortalSourceBridge.Mcp
         public object[] items { get; set; }
     }
 
-    internal sealed class BlockOperations
+    internal sealed partial class BlockOperations
     {
         internal static readonly Regex SourceHeaderRegex = new Regex(
             @"(?:^|\r|\n)\s*(?:FUNCTION_BLOCK|FUNCTION|DATA_BLOCK|ORGANIZATION_BLOCK|TYPE)\s+(?:""([^""]+)""|([A-Za-z_][A-Za-z0-9_]*))",
@@ -177,44 +177,42 @@ namespace TiaPortalSourceBridge.Mcp
 
         public IEnumerable<object> ListTagTables()
         {
-            object rootGroup = Api.Get(_plc.Software, "TagTableGroup", true);
-            foreach (Tuple<string, object> entry in TagTables(rootGroup, ""))
+            object root = Api.Get(_plc.Software, "TagTableGroup", true);
+            foreach (CachedTagTableEntry entry in ScanTagTableScope("", root))
             {
-                object tags = Api.Get(entry.Item2, "Tags", false);
-                object constants = Api.Get(entry.Item2, "UserConstants", false);
                 yield return new
                 {
-                    name = Api.GetString(entry.Item2, "Name"),
-                    group_path = entry.Item1,
-                    tag_count = Api.Items(tags).Count(),
-                    constant_count = Api.Items(constants).Count()
+                    name = entry.Name,
+                    group_path = entry.GroupPath,
+                    tag_count = CountCollection(Api.Get(entry.Item, "Tags", false)),
+                    constant_count = CountCollection(Api.Get(entry.Item, "UserConstants", false))
                 };
             }
         }
 
+        private object ResolveTagTableRoot(string unitName)
+        {
+            return Api.Get(_plc.Software, "TagTableGroup", true);
+        }
+
         public string ReadTagTable(string name, string groupPath)
         {
-            if (string.IsNullOrWhiteSpace(name))
-                throw new ArgumentException("table_name 不能为空。");
-            string trimmedName = name.Trim();
-            string normalizedGroup = PathTools.NormalizeGroupPath(groupPath);
-            object rootGroup = Api.Get(_plc.Software, "TagTableGroup", true);
-
-            Tuple<string, object>[] matches = TagTables(rootGroup, "")
-                .Where(e => string.Equals(Api.GetString(e.Item2, "Name"), trimmedName, StringComparison.OrdinalIgnoreCase)
-                    && (string.IsNullOrWhiteSpace(groupPath) || string.Equals(e.Item1, normalizedGroup, StringComparison.OrdinalIgnoreCase)))
-                .ToArray();
-
-            if (matches.Length == 0)
-                throw new InvalidOperationException("找不到 PLC 变量表 '" + trimmedName + "'。");
-            if (matches.Length > 1)
-                throw new InvalidOperationException("存在多个同名 PLC 变量表 '" + trimmedName + "'，请指定 group_path: "
-                    + string.Join(", ", matches.Select(m => m.Item1)));
-
-            return Export(matches[0].Item2);
+            return Export(FindSingleTagTable(name, groupPath, "").Item);
         }
 
         public string ImportTagTable(string xml, string groupPath, string backupRoot, bool createGroupIfMissing = true)
+        {
+            try
+            {
+                return ImportTagTableCore(xml, groupPath, backupRoot, createGroupIfMissing);
+            }
+            finally
+            {
+                _plc.InvalidateTagTableCache();
+            }
+        }
+
+        private string ImportTagTableCore(string xml, string groupPath, string backupRoot, bool createGroupIfMissing)
         {
             if (string.IsNullOrWhiteSpace(xml))
                 throw new InvalidOperationException("XML 内容不能为空。");

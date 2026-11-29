@@ -1144,10 +1144,11 @@
               <th>语言</th>
               <th>块编号</th>
               <th>状态</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody id="indexTableBody">
-            <tr><td colspan="6" style="text-align:center; color:var(--text-muted);">请输入关键词查询工程资产...</td></tr>
+            <tr><td colspan="7" style="text-align:center; color:var(--text-muted);">请输入关键词查询工程资产...</td></tr>
           </tbody>
         </table>
       </div>
@@ -1396,6 +1397,8 @@
         <label>AI 客户端 <select id="aiSkillClient"><option value="dsh">DeepSeek DSH</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
         <button type="button" class="btn" id="aiSkillInstall" disabled>安装技能</button>
         <button type="button" class="btn btn-sm" id="aiSkillRefresh">刷新安装状态</button>
+        <button type="button" class="btn btn-sm" id="aiSkillCopy" disabled>复制通用 MCP JSON 配置</button>
+        <span id="aiSkillCopyStatus" role="status"></span>
         <p id="aiSkillMessage" role="status" style="overflow-wrap:anywhere"></p>
       </section>
       <div class="card">
@@ -1450,7 +1453,11 @@
       <p style="font-size:13px; color:var(--text-muted); margin-bottom:12px;">
         输入 V16–V21 工程文件的完整路径（.ap16 至 .ap21 或对应的 .als 文件）：
       </p>
-      <input type="text" class="search-input" id="switchProjectInput" style="width:100%;margin-bottom:14px;" placeholder="E:\Projects\Line\Line.ap17">
+      <div style="display:flex;gap:8px">
+      <input type="text" class="search-input" id="switchProjectInput" style="flex:1;min-width:0;" placeholder="E:\Projects\Line\Line.ap17">
+        <button type="button" class="btn" id="browseProject" onclick="browseProjectFile()">浏览…</button>
+      </div>
+      <p id="browseProjectNotice" role="status"></p>
       <div class="modal-actions">
         <button class="btn" onclick="closeProjectModal()">取消</button>
         <button class="btn btn-primary" onclick="submitSwitchProject()">确认切换</button>
@@ -1478,7 +1485,6 @@
       if (tabId === 'index') loadIndexSummary();
       if (tabId === 'io') ioTargetChanged();
       if (tabId === 'cylinder' && window.cylinderSync) window.cylinderSync();
-      if (tabId === 'audit' && window.auditSync) window.auditSync();
       if (tabId === 'simulation') loadSimulation();
       if (tabId === 'tools') loadTools();
       if (tabId === 'logs') fetchLogs();
@@ -1514,11 +1520,13 @@
         const targetChanged = priorProject !== (data.active_project || data.project_path) ||
           currentStatus.target_plc !== data.target_plc || currentStatus.target_token !== data.target_token;
         currentStatus = data;
-        if (priorProject !== (data.active_project || data.project_path) && document.getElementById('tab-index').classList.contains('active')) loadIndexSummary();
-        if (targetChanged) window.dispatchEvent(new CustomEvent("bridge-target-change"));
+        if (targetChanged) {
+          ++indexSummaryRequest;
+          window.dispatchEvent(new CustomEvent("bridge-target-change"));
+          if (document.getElementById('tab-index').classList.contains('active')) loadIndexSummary();
+        }
         window.dispatchEvent(new CustomEvent("bridge-status", {detail:{ok:true}}));
         if (window.ioTargetChanged) window.ioTargetChanged();
-        if (window.auditSync) window.auditSync();
         if (window.diffSync) window.diffSync();
         if (window.reviewSync) window.reviewSync();
         document.getElementById('toolCountNav').textContent = data.tool_count || 82;
@@ -1957,11 +1965,30 @@
       }
     }
 
+    let pickerGeneration=0;
+    async function browseProjectFile() {
+      const generation=pickerGeneration, button=document.getElementById('browseProject');
+      const notice=document.getElementById('browseProjectNotice');
+      button.disabled=true;
+      notice.textContent='请在文件选择框中选择工程。';
+      try {
+        const response=await fetch('/api/project/browse',{method:'POST'});
+        const data=await response.json();
+        if(generation!==pickerGeneration)return;
+        if(!response.ok)throw Error(data.error||'无法打开文件选择框。');
+        if(!data.cancelled)document.getElementById('switchProjectInput').value=data.path;
+        notice.textContent=data.cancelled?'已取消选择。':'已填入路径，请核对后确认切换。';
+      } catch(error) {if(generation===pickerGeneration)notice.textContent=error.message;}
+      finally {button.disabled=false;}
+    }
     function openProjectModal() {
+      pickerGeneration++;
+      document.getElementById('browseProjectNotice').textContent='';
       document.getElementById('switchProjectInput').value = currentStatus.project_path || '';
       document.getElementById('projectModal').classList.add('open');
     }
     function closeProjectModal() {
+      pickerGeneration++;
       document.getElementById('projectModal').classList.remove('open');
     }
     async function submitSwitchProject() {
@@ -2099,6 +2126,7 @@
     });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) browserHeartbeat(); });
   </script>
+  <script src="/panel-watch.js"></script>
   <script src="/workspace.js"></script>
   <script src="/workbench-ui.js"></script>
   <script src="/project-compare.js"></script>

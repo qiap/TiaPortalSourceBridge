@@ -116,7 +116,9 @@ namespace TiaPortalSourceBridge.Web
                         try{return AiSkillInstall.Inspect(get(c));}
                         catch(Exception ex){return new AiSkillTarget{client=c,label=c,state="error",hint=ex.Message};}
                     }).ToArray();
-                    SendJson(res,200,new{clients=rows});return true;
+                    var servers = new Dictionary<string,object>();
+                    servers["tia-portal"] = new {command=typeof(WebServer).Assembly.Location,args=new[]{"mcp-client"}};
+                    SendJson(res,200,new {clients=rows,mcp_config=new {mcpServers=servers}});return true;
                 }
                 if(req.ContentLength64<0 || req.ContentLength64>4096 || !(req.ContentType??"").StartsWith("application/json",StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("请从看板选择客户端安装技能。");

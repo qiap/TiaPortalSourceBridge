@@ -26,5 +26,13 @@
   function evaluate(){const box=el('graphConditions');box.replaceChildren(node('p','以下只反映所选条件的采样值，不表示步正在活动、可安全运动或真正的卡步根因；各变量可能不在同一扫描周期。'));
     for(const condition of selectedConditions()){const card=node('section','');card.append(node('h4',condition.label),draw(condition.tree));if(condition.xml){const detail=node('details','');detail.append(node('summary','查看原始条件'),node('pre',condition.xml));card.append(detail);}box.append(card);}}
   el('graphStep').onchange=render;el('graphEvaluate').onclick=evaluate;
-  window.addEventListener('bridge-monitor-sample',event=>{const detail=event.detail;sample=detail&&key(detail.target||{})===key(target())?detail.sample:null;received=Date.now();if(data)evaluate();});sync();setInterval(()=>{sync();if(data&&received&&Date.now()-received>10000){received=0;evaluate();}},750);
+  window.addEventListener('bridge-monitor-sample',event=>{const detail=event.detail;sample=detail&&key(detail.target||{})===key(target())?detail.sample:null;received=Date.now();if(data&&visible())evaluate();else redraw=true;});
+  let redraw=false;
+  function visible(){return !document.hidden && el('graphStatus').closest('.tab-content')?.classList.contains('active');}
+  (window.BridgeUI || window.DashboardPanels).watch('graphStatus',()=>{
+    sync();
+    if(!data||!visible())return;
+    if(received&&Date.now()-received>10000){received=0;redraw=true;}
+    if(redraw){redraw=false;evaluate();}
+  });
 })();

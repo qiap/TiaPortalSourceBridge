@@ -10,7 +10,7 @@ foreach ($edition in @('src\TiaPortalSourceBridge', 'engines\v21\src\TiaPortalSo
     $files = @(Get-ChildItem (Join-Path $root $edition) -Filter '*.cs' -Recurse | Where-Object { $_.FullName -notmatch '\\(obj|bin)\\' } | ForEach-Object FullName)
     $files += @(Get-ChildItem (Join-Path $root 'shared') -Filter '*.cs' -Recurse | ForEach-Object FullName)
     $references = @('/reference:System.dll','/reference:System.Core.dll','/reference:System.Xml.dll','/reference:System.Web.Extensions.dll','/reference:System.Windows.Forms.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',('/link:' + (Join-Path $root 'build-support\uia\Interop.UIAutomationClient.dll')))
-    & $compiler /nologo /utf8output /codepage:65001 /target:exe /platform:x64 /optimize+ /main:IndexChecks "/out:$testExe" @references @files "$PSScriptRoot\IndexChecks.cs"
+    & $compiler /nologo /utf8output /codepage:65001 /target:exe /platform:x64 /optimize+ /main:IndexChecks "/out:$testExe" @references @files "$PSScriptRoot\IndexChecks.cs" "$PSScriptRoot\TagTableCacheChecks.cs"
     if ($LASTEXITCODE -ne 0) { throw "Index checks build failed: $edition" }
     if ($Fixture) { & $testExe $Fixture } else { & $testExe }
     if ($LASTEXITCODE -ne 0) { throw "Index checks failed: $edition" }

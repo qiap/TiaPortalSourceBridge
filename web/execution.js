@@ -6,15 +6,23 @@
     tia_compile_plc: '编译 PLC', tia_read_block: '读取程序块', tia_read_source: '读取源码', tia_list_blocks: '列出程序块', tia_build_project_index: '建立工程索引' };
   const labels = { running: '执行中', completed: '成功', failed: '失败', cancelled: '已取消', waiting: '等待后台结果', warning: '有警告', unknown: '结果待确认' };
   const colors = { running: 'badge-amber', waiting: 'badge-amber', failed: 'badge-red', completed: 'badge-green', warning: 'badge-amber', unknown: 'badge-amber' };
-  let tasks = [], pending = false, previous = '', lastContact = 0, error = '';
+  let tasks = [], pending = false, previous = '', etag = '', lastContact = 0, error = '', timers = [];
   const active = task => task.status === 'running' || task.status === 'waiting';
-  function render() {
+  function durationText(start, end) {
+    const elapsed = Math.max(0, end - start);
+    return elapsed < 1000 ? elapsed + ' ms' : (elapsed / 1000).toFixed(1) + ' 秒';
+  }
+  function renderSummary() {
     const count = status => tasks.filter(t => t.status === status).length;
     const working = tasks.filter(active).length;
     const stamp = lastContact ? new Date(lastContact).toLocaleTimeString() : '—';
     summary.textContent = (error ? '日志连接中断，保留上次结果 · ' : '') + '执行中 ' + working + ' · 成功 ' + count('completed') +
       ' · 失败 ' + count('failed') + ' · 其他 ' + (tasks.length - working - count('completed') - count('failed')) +
       ' · 更新于 ' + stamp + ' · 显示进行中任务及最近 100 条结果';
+  }
+  function render() {
+    renderSummary();
+    timers = [];
     const selected = tasks.filter(t => filter.value === 'all' || (filter.value === 'running' ? active(t) :
       filter.value === 'attention' ? ['warning','cancelled','unknown','waiting'].includes(t.status) : t.status === filter.value));
     selected.sort((a,b) => Number(active(b)) - Number(active(a)) || b.updated.localeCompare(a.updated));
@@ -28,8 +36,9 @@
       cell('').appendChild(badge);
       cell(t.source + ' · ' + (names[t.action] || t.action)).title = t.action;
       cell(t.target || '—');
-      const duration = Math.max(0, (active(t) ? lastContact : Date.parse(t.updated)) - Date.parse(t.started));
-      cell(duration < 1000 ? duration + ' ms' : (duration / 1000).toFixed(1) + ' 秒');
+      const start = Date.parse(t.started);
+      const elapsed = cell(durationText(start, active(t) ? lastContact : Date.parse(t.updated)));
+      if (active(t)) timers.push({elapsed, start});
       const messageCell = cell(t.message || '—');
       if (t.operation_id) {
         const link = document.createElement('button'); link.type = 'button'; link.className = 'btn btn-sm';
@@ -49,15 +58,27 @@
     if (pending || document.hidden || !rows.closest('.tab-content').classList.contains('active')) return;
     pending = true;
     try {
-      const response = await fetch('/api/execution-log', {cache:'no-store', bridgeTimeout: 5000});
+      const options = {cache:'no-store', bridgeTimeout: 5000};
+      if (etag) options.headers = {'If-None-Match': etag};
+      const response = await fetch('/api/execution-log', options);
+      if (response.status === 304 && etag) {
+        lastContact = Date.now(); error = '';
+        renderSummary();
+        for (const {elapsed, start} of timers) elapsed.textContent = durationText(start, lastContact);
+        return;
+      }
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const data = await response.json();
       if (!Array.isArray(data.tasks)) throw new Error('日志格式错误');
-      const serialized = JSON.stringify(data.tasks);
-      const changed = error || previous !== serialized || data.tasks.some(active);
-      tasks = data.tasks; lastContact = Date.now(); error = ''; previous = serialized;
+      const received = response.headers?.get?.('ETag') || '';
+      const serialized = received ? '' : JSON.stringify(data.tasks);
+      const changed = error || (received ? received !== etag : previous !== serialized || data.tasks.some(active));
+      tasks = data.tasks; lastContact = Date.now(); error = ''; previous = serialized; etag = received;
       if (changed) render();
-    } catch (ex) { error = ex.message; render(); }
+    } catch (ex) {
+      error = ex.message;
+      if (lastContact) renderSummary(); else render();
+    }
     finally { pending = false; }
   }
   filter.addEventListener('change', render);
@@ -65,7 +86,7 @@
     if (tab !== 'dashboard' && tab !== 'logs' && tab !== 'tasks') return;
     document.getElementById(tab === 'dashboard' ? 'dashboardExecutionSlot' : tab === 'tasks' ? 'tasksExecutionSlot' : 'logsExecutionSlot')
       .appendChild(document.getElementById('executionJournal'));
-    refresh();
+    return refresh();
   };
   document.addEventListener('visibilitychange', refresh);
   // Active work keeps its one-second cadence. Idle tabs and offline pages poll less often.

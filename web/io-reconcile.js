@@ -137,5 +137,5 @@
   el('recRun').onclick=run;el('recExport').onclick=exportReport;
   el('recFilter').onchange=el('recSearch').oninput=()=>{page=1;renderRows();};el('recPrev').onclick=()=>{page--;renderRows();};el('recNext').onclick=()=>{page++;renderRows();};
   window.ioReconcileReview=()=>({report,valid:!!report&&reportKey===key(state()),busy:busy||exporting||state().busy,target:state().target});
-  window.ioReconcileSync=sync;sync();setInterval(sync,750);
+  window.ioReconcileSync=sync;(window.BridgeUI || window.DashboardPanels).watch('recRun',sync);
 })();

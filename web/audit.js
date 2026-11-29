@@ -259,5 +259,5 @@
   for(const id of ['auditGraphDirection','auditGraphResolution'])el(id).onchange=()=>{callPage=1;renderGraphCalls();};
   el('auditGraphCallPrev').onclick=()=>{callPage--;renderGraphCalls();};el('auditGraphCallNext').onclick=()=>{callPage++;renderGraphCalls();};
   el('auditGraphClear').onclick=()=>{selectedNodeId='';callPage=1;el('auditGraphDirection').value='all';el('auditGraphResolution').value='all';el('auditGraphCallSearch').value='';renderGraphNodes();renderGraphSelected();renderGraphCalls();};
-  window.auditSync=sync;sync();setInterval(sync,750);
+  window.auditSync=sync;(window.BridgeUI || window.DashboardPanels).watch('auditRun',sync);
 })();

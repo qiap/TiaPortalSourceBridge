@@ -30,6 +30,22 @@ internal static class IndexChecks
     private static string Unit(string body)
     { return "<SW.Blocks.CompileUnit ID='1'><AttributeList><NetworkSource>" + body + "</NetworkSource></AttributeList></SW.Blocks.CompileUnit>"; }
     private static IndexEntry Entry(string name, string stamp = "") { return IndexEntry.Create("plc.block", "PLC", "", name, "LAD", "1", "", "", stamp); }
+    private static void CheckIndexerPathsAndLinks()
+    {
+        string deep = "<Member Name='Outer'><Sections><Section><Member Name='A.B'><Member Name='A&amp;B' Datatype='DInt'/></Member></Section></Sections></Member>";
+        string xml = "<Document><SW.Blocks.FB><AttributeList><Name>Test</Name><Interface><Sections xmlns='urn:interface'><Section>" +
+            deep + "</Section></Sections></Interface></AttributeList></SW.Blocks.FB></Document>";
+        Check(ContentIndexer.Parse(xml).facts.Any(f => f.kind == "member" && f.text == "Outer.\"A.B\".\"A&B\" : DInt = "), "nested dotted and special member path across sections");
+        string[] values = { "<LinkList><Value TargetID='#1'/></LinkList>", "<LinkList><Value TargetID='#missing'/></LinkList>",
+            "<LinkList><Value TargetID='#1'><Name>Explicit</Name></Value></LinkList>", "<LinkList><Value/></LinkList>",
+            "<AttributeList><Value>Literal</Value></AttributeList><LinkList><Value TargetID='#1'/></LinkList>" };
+        string parameters = string.Join("", values.Select(v => "<Hmi.Event.FunctionListEntryParameter>" + v + "</Hmi.Event.FunctionListEntryParameter>"));
+        string hmi = "<Document><Hmi.Screen.Screen><ObjectList><Target ID='1'><AttributeList><Name>First</Name></AttributeList></Target>" +
+            "<Target ID='1'><AttributeList><Name>Second</Name></AttributeList></Target><Hmi.Event.FunctionListEntry><AttributeList><Name>Fn</Name></AttributeList><ObjectList>" +
+            parameters + "</ObjectList></Hmi.Event.FunctionListEntry></ObjectList></Hmi.Screen.Screen></Document>";
+        Check(ContentIndexer.Parse(hmi).facts.Single(f => f.kind == "hmi_event").text ==
+            "Fn(=First; =#missing; =Explicit; =; =Literal)", "lazy HMI link lookup preserves first ID, missing, named, empty and literal targets");
+    }
     public static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--interrupt-index")
@@ -41,9 +57,32 @@ internal static class IndexChecks
             }, 2, false);
             return 1;
         }
+        if (args.Length == 1 && args[0] == "--benchmark-tag-cache")
+        {
+            TagTableCacheChecks.Run(Check, true);
+            var members = Enumerable.Range(0, 256).Select(i =>
+                "<Member Name='Group" + i + "' Datatype='Struct'><Member Name='Value' Datatype='Bool'/></Member>");
+            var ids = Enumerable.Range(0, 8192).Select(i => "<Item ID='" + i + "'/>");
+            string fixture = "<Document><SW.Blocks.GlobalDB><AttributeList><Name>Bench</Name><Interface><Sections><Section>" +
+                string.Concat(members) + "</Section></Sections></Interface></AttributeList><ObjectList>" + string.Concat(ids) +
+                "</ObjectList></SW.Blocks.GlobalDB></Document>";
+            var samples = new List<double>();
+            for (int i = 0; i < 12; i++)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var parsed = ContentIndexer.Parse(fixture);
+                clock.Stop();
+                Check(parsed.facts.Count(f => f.kind == "member") == 512, "index benchmark member evidence");
+                if (i >= 3) samples.Add(clock.Elapsed.TotalMilliseconds);
+            }
+            Console.WriteLine("ContentIndexer.Parse (512 members, 8192 object IDs): median of 9 warmed parses = {0:F2} ms", samples.OrderBy(v => v).ElementAt(4));
+            return 0;
+        }
         string root = Path.Combine(Path.GetTempPath(), "tia-index-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
         try
         {
+            TagTableCacheChecks.Run(Check, false);
+            CheckIndexerPathsAndLinks();
             if (args.Length == 1 && args[0] == "--benchmark")
             {
                 var times = new List<long>();
@@ -60,6 +99,28 @@ internal static class IndexChecks
                 Console.WriteLine("INDEX BENCHMARK 2000 catalog objects, 48 durable checkpoints, 3 runs (ms): " +
                     string.Join(", ", times) + "; median=" + times.OrderBy(t => t).ElementAt(1));
                 return 0;
+            }
+            var declarations = new ProjectIndexStore(Path.Combine(root,"decl.ap17"),"V17");
+            foreach (string kind in new[] {"plc.type","plc.tags"})
+            {
+                var objectName=kind=="plc.type"?"MotorType":"Signals";
+                declarations.BuildCatalog(w => new List<IndexEntry> {IndexEntry.Create(kind,"PLC","Group",objectName)});
+                string xml=kind=="plc.type"
+                    ? "<SW.Types.PlcStruct><AttributeList><Name>MotorType</Name><Interface><Sections><Section>"+string.Concat(Enumerable.Range(0,105).Select(i=>"<Member Name='X"+i+"' Datatype='Int'/>"))+"</Section></Sections></Interface></AttributeList></SW.Types.PlcStruct>"
+                    : "<SW.Tags.PlcTagTable><AttributeList><Name>Signals</Name></AttributeList><ObjectList><SW.Tags.PlcTag><AttributeList><Name>Ready</Name><LogicalAddress>%I0.1</LogicalAddress><DataTypeName>Bool</DataTypeName></AttributeList></SW.Tags.PlcTag></ObjectList></SW.Tags.PlcTagTable>";
+                declarations.Hydrate(declarations.Load().objects,e=>"<Document><Engineering version='V17'/>"+xml+"</Document>",1,false,60000);
+                var ent=declarations.Load().objects.Single();
+                var result=Map(declarations.Declarations("PLC",ent.id,ent.content_hash,kind=="plc.type"?100:0));
+                var rows=(object[])result["items"];
+                Check(rows.Length==(kind=="plc.type"?5:1),"page of indexed declarations");
+                Check(Convert.ToString(Map(rows[0])["text"]).Contains(kind=="plc.type"?"X100":"%I0.1"),"actual member or tag declaration");
+                bool rejected=false;
+                try { declarations.Declarations("other",ent.id,ent.content_hash,0); } catch(InvalidOperationException){rejected=true;}
+                Check(rejected,"declarations bound to PLC");
+                declarations.MarkDirty(new[]{objectName},"test");
+                rejected=false;
+                try { declarations.Declarations("PLC",ent.id,ent.content_hash,0); } catch(InvalidOperationException){rejected=true;}
+                Check(rejected,"dirty declaration refused");
             }
             var store = new ProjectIndexStore(Path.Combine(root, "test.ap17"), "V17");
             store.BuildCatalog(w => new List<IndexEntry> { Entry("A"), Entry("Ghost"), IndexEntry.Create("hardware", "hardware", "rack", "Rack") });

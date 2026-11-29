@@ -1,7 +1,19 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),fixture=require('./workbench-fixture.cjs');
 (async()=>{let fail=false,total=240,mode='live',pending=false;const sourceTime='2026-11-14T10:20:00.0000000Z',readTime='2026-11-15T10:30:00Z';
+let progressive = false, version = 0, hold = null;
 const data=query=>({page:Number(query.page||1),page_size:100,total:query.q==='missing'?0:total,total_all:total,tables:['/G/Tags'],groups:['G'],tables_read:1,tables_total:1,read_completed_utc:readTime,reference_source:'index',reference_coverage:mode==='source'?'本地源码快照；源码时间 UTC '+sourceTime+' 至 '+sourceTime+'。 显式引用':'仅当前快照中的显式引用',warnings:[],rows:query.q==='missing'||!total?[]:Array.from({length:100},(_,i)=>({id:'point'+i,name:i===0?'I_夹紧到位':i===1?'I_备用':'Point '+i,address:'%I'+Math.floor(i/8)+'.'+i%8,data_type:'Bool',comment:i===0?'传感器 <img src=x>':'反馈 '+i,table:'Tags',group:'G',mapping_group:'G',reference_count:i===1?0:2}))});
-const f=await fixture(({route,body,query})=>{if(route==='/api/io/read'){mode=body.mode;return{id:'job'};}if(route==='/api/io/status')return fail?{state:'failed',error:'变量表读取失败 <img>'}:pending?{state:'running',message:'正在读取变量表 1 / 2'}:{state:'completed',message:'正在整理引用'};if(route==='/api/io/data')return data(query);if(route==='/api/io/references')return{name:'I_夹紧到位',address:'%I0.0',total:0,coverage:'未发现显式引用不代表未使用',references:[]};});let checks=0;try{
+const f=await fixture(async ({route,body,query})=>{
+  if (progressive && route === '/api/io/status') return fail ? {state:'failed', error:'引用扫描中断'} :
+    {state:version === 2 ? 'completed' : 'reading', data_available:version > 0, data_version:version, references_pending:version === 1};
+  if (progressive && route === '/api/io/data') {
+    const captured = version, page = data(query);
+    if (hold && captured === 1) { const gate = hold; hold = null; gate.started(); await gate.promise; }
+    page.rows.forEach(row => { row.name = '版本' + captured + '-' + row.name; });
+    return {...page, data_version:captured, references_pending:captured === 1, points_read_utc:sourceTime,
+      read_completed_utc:captured === 1 ? null : readTime,
+      groups:captured === 1 ? ['G','G'] : ['G','G','New'], tables:['/G/Tags','/G/Tags']};
+  }
+  if(route==='/api/io/read'){mode=body.mode;return{id:'job'};}if(route==='/api/io/status')return fail?{state:'failed',error:'变量表读取失败 <img>'}:pending?{state:'running',message:'正在读取变量表 1 / 2'}:{state:'completed',message:'正在整理引用'};if(route==='/api/io/data')return data(query);if(route==='/api/io/references')return{name:'I_夹紧到位',address:'%I0.0',total:0,coverage:'未发现显式引用不代表未使用',references:[]};});let checks=0;try{
 await f.page.context().grantPermissions(['clipboard-read','clipboard-write']);await f.page.evaluate(()=>switchTab('io'));assert.equal(await f.page.locator('html').getAttribute('data-theme'),'dark');assert.equal(await f.page.locator('#ioFilters').isVisible(),false);assert.equal(await f.page.locator('#ioPager').isVisible(),false);assert.equal(await f.page.locator('#ioTableWrap').isVisible(),false);assert.match(await f.page.locator('#ioEmpty').textContent(),/尚未加载工程变量与交叉引用/);assert.ok((await f.page.locator('#ioEmpty').boundingBox()).height>=260);checks++;
 const raw='S71500/ET200MP station_1 / PLC_CPU1513 / PLC_CPU1513';f.setStatus({target_plc:raw,plc_name:'PLC_CPU1513',detected_version:'V17'});await f.page.evaluate(()=>fetchStatus(true));await f.page.locator('#ioTargetDetails > summary').click();assert.equal(await f.page.evaluate(()=>IoLayout.displayPath(currentStatus.target_plc)),'S71500 / ET200MP station_1 / PLC_CPU1513');await f.page.getByRole('button',{name:'复制原始 PLC 标识',exact:true}).click();assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),raw);await f.page.locator('#ioTargetDetails > summary').click();checks++;
 await f.page.evaluate(()=>window.cylinderApplying=true);const readBeforeGuard=f.calls.filter(c=>c.route==='/api/io/read').length;await f.page.locator('#ioEmptyLive').click();assert.match(await f.page.locator('#ioEmpty p').textContent(),/气缸写入任务正在执行/);assert.equal(f.calls.filter(c=>c.route==='/api/io/read').length,readBeforeGuard);await f.page.evaluate(()=>window.cylinderApplying=false);checks++;
@@ -20,5 +32,58 @@ total=0;await f.page.locator('#ioReadButton').click();await f.page.waitForFuncti
 fail=true;await f.page.locator('#ioReadButton').click();await f.page.waitForFunction(()=>document.getElementById('ioEmpty').textContent.includes('读取失败'));assert.equal(await f.page.locator('#ioEmpty img').count(),0);assert.match(await f.page.locator('#ioEmptyLive').textContent(),/重试/);checks++;
 await f.page.reload();await f.page.waitForFunction(()=>window.IoLayout&&window.currentStatus?.target_token);await f.page.evaluate(()=>switchTab('io'));assert.equal(await f.page.locator('html').getAttribute('data-theme'),'light');await f.page.locator('.io-column-options').evaluate(e=>e.open=true);assert.equal(await f.page.getByLabel('显示类型列',{exact:true}).isChecked(),false);checks++;
 for(const width of [1366,960,768,480]){await f.page.setViewportSize({width,height:900});assert.ok(await f.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));}await f.page.waitForTimeout(250);await f.page.screenshot({path:path.join(directory,'io-day-mobile-empty.png'),fullPage:true});assert.deepEqual(f.errors,[]);checks++;
+// Run the real table and status polling against controlled version transitions.
+await f.page.setViewportSize({width:1366,height:900});
+progressive=true; pending=false; fail=false; version=1; total=240;
+await f.page.locator('#ioEmptyLive').click();
+await f.page.getByRole('button',{name:'引用读取中',exact:true}).first().waitFor();
+assert.equal(await f.page.locator('#ioFilters').isVisible(),true);
+assert.equal(await f.page.locator('#ioPager').isVisible(),true);
+assert.equal(await f.page.getByRole('button',{name:'引用读取中',exact:true}).first().isDisabled(),true);
+assert.equal(await f.page.locator('#ioExportButton').isDisabled(),true);
+assert.equal(await f.page.evaluate(()=>cylinderIoState().id),'');
+assert.match(await f.page.locator('#ioSnapshotTime').textContent(),/点位读取.+引用读取中/);
+assert.doesNotMatch(await f.page.locator('#ioSnapshotTime').textContent(),/Invalid Date|1970|未提供/);
+checks++;
+const searchResult=f.page.waitForResponse(r=>new URL(r.url()).searchParams.get('q')==='test');
+await f.page.locator('#ioSearch').fill('test');
+await searchResult;
+await f.page.locator('#ioGroupFilter').selectOption('G');
+await f.page.locator('#ioTableFilter').selectOption('/G/Tags');
+await f.page.locator('#ioNext').click();
+await f.page.waitForFunction(()=>document.getElementById('ioPageLabel').textContent.includes('2 / 3'));
+let release, entered;
+const started = new Promise(r=>{entered=r;});
+hold = {started:entered, promise:new Promise(r=>{release=r;})};
+await f.page.locator('#ioNext').click(); await started;
+version=2;
+await f.page.waitForFunction(()=>cylinderIoState().id==='job');
+assert.match(await f.page.locator('#ioRows').textContent(),/版本2/);
+assert.equal(await f.page.locator('#ioSearch').inputValue(),'test');
+assert.equal(await f.page.locator('#ioGroupFilter').inputValue(),'G');
+assert.equal(await f.page.locator('#ioTableFilter').inputValue(),'/G/Tags');
+assert.equal(await f.page.locator('#ioGroupFilter option').count(),3);
+assert.equal(await f.page.locator('#ioTableFilter option').count(),2);
+assert.match(await f.page.locator('#ioPageLabel').textContent(),/3 \/ 3/);
+const delivered = f.page.waitForResponse(response=>response.url().includes('/api/io/data'));
+release(); await delivered;
+await f.page.evaluate(()=>new Promise(requestAnimationFrame));
+assert.doesNotMatch(await f.page.locator('#ioRows').textContent(),/版本1/);
+assert.equal(await f.page.locator('#ioExportButton').isDisabled(),false);checks++;
+version=1;
+const firstStarted=new Promise(r=>{entered=r;});
+hold={started:entered,promise:new Promise(r=>{release=r;})};
+await f.page.locator('#ioReadButton').click(); await firstStarted; version=2;
+await f.page.waitForFunction(()=>cylinderIoState().id==='job');
+const firstDelivered=f.page.waitForResponse(response=>response.url().includes('/api/io/data'));
+release(); await firstDelivered; await f.page.evaluate(()=>new Promise(requestAnimationFrame));
+assert.match(await f.page.locator('#ioRows').textContent(),/版本2/);
+assert.equal(await f.page.getByRole('button',{name:'引用读取中',exact:true}).count(),0);checks++;
+version=1; await f.page.locator('#ioReadButton').click();
+await f.page.getByRole('button',{name:'引用读取中',exact:true}).first().waitFor();
+fail=true; await f.page.waitForFunction(()=>document.getElementById('ioEmpty').dataset.state==='failed');
+assert.match(await f.page.locator('#ioEmpty').textContent(),/引用扫描中断/);
+assert.equal(await f.page.locator('#ioTableWrap').isVisible(),false);
+assert.equal(await f.page.evaluate(()=>cylinderIoState().id),'');checks++;
 console.log('PASS: '+checks+' I/O state, snapshot identity, copy, column, sticky header, reference layout and theme workflows');
 }finally{await f.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

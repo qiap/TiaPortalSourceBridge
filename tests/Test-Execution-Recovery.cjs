@@ -13,6 +13,39 @@ const ids={source:'11111111111141118111111111111111',check:'22222222222242228222
 const at='2026-11-08T02:00:00.000Z';
 (async()=>{
  const browser=await chromium.launch({channel:'msedge',headless:true});let checks=0;
+ async function conditionalJournal() {
+  const page=await browser.newPage();
+  try {
+   await page.setContent('<div class="tab-content active" id="dashboardExecutionSlot"><section id="executionJournal"><div id="executionSummary"></div><select id="executionFilter"><option value="all">all</option></select><table><tbody id="executionRows"></tbody></table></section></div>');
+   await page.evaluate(() => {
+    window.setInterval=()=>0;
+    window.logReads=0; window.journalMode='first'; window.requestValidators=[];
+    window.fetch=async (_url,opts) => {
+     window.requestValidators.push(new Headers(opts?.headers).get('If-None-Match'));
+     const unchanged=window.journalMode==='unchanged', offline=window.journalMode==='offline';
+     const tag=window.journalMode==='updated'?'W/"B"':'W/"A"';
+     const row={id:'fixture',action:'read',source:'MCP',started:'2026-01-01T00:00:00Z',updated:'2026-01-01T00:01:00Z',status:'running',message:tag};
+     const response=new Response(unchanged?null:JSON.stringify({tasks:[row]}),{status:offline?503:unchanged?304:200,headers:{ETag:tag}});
+     const parse=response.json.bind(response);
+     response.json=()=>{window.logReads++;return parse();};return response;
+    };
+   });
+   await page.addScriptTag({content:fs.readFileSync(path.join(__dirname,'../web/dashboard-requests.js'),'utf8')});
+   await page.addScriptTag({content:script});
+   await page.waitForFunction(()=>document.querySelector('#executionRows tr') && window.logReads===1);
+   const observed=await page.evaluate(async()=>{
+    const first=document.querySelector('#executionRows tr');
+    window.journalMode='offline';await window.showExecutionLog('dashboard');
+    const interrupted=document.querySelector('#executionSummary').textContent.includes('连接中断');
+    window.journalMode='unchanged';await window.showExecutionLog('dashboard');
+    const stable=first===document.querySelector('#executionRows tr') && window.logReads===1;
+    const recovered=!document.querySelector('#executionSummary').textContent.includes('连接中断');
+    window.journalMode='updated';await window.showExecutionLog('dashboard');
+    return {interrupted,stable,recovered,changed:first!==document.querySelector('#executionRows tr')&&window.logReads===2,validators:window.requestValidators};
+   });
+   assert.deepEqual(observed,{interrupted:true,stable:true,recovered:true,changed:true,validators:[null,'W/"A"','W/"A"','W/"A"']});checks++;
+  } finally {await page.close();}
+ }
  async function fixture(mode='normal'){
   const context=await browser.newContext(),page=await context.newPage(),calls=[],errors=[];
   const source={id:ids.source,project:'E:\\工程 A\\Line.ap17',plc:'Station/PLC',state:'needs_review',stage:'finished',started:at,updated:at,cylinder_name:'夹紧气缸 <img src=x onerror=alert(1)>',instance_name:'Z04',can_check:true,message:'两个映射块已写入，气缸块未完成',events:[{stage:'backup',at,message:'备份已完成'},{stage:'write',at,message:'气缸块导入失败'}],result:{saved:false,instance_db_backups:[{block_name:'InstanceDB',path:'E:\\backup\\instance.xml'}],import_result:{error_count:0,warning_count:2,compile_report:'2 条工程原有警告',items:[{block_name:'Mapping',status:'imported',verification:'matched',backup:'E:\\backup\\mapping.xml'},{block_name:'Cylinder',status:'outcome_unknown',verification:'different',backup:'E:\\backup\\cylinder.xml'}]}}};
@@ -57,6 +90,7 @@ const at='2026-11-08T02:00:00.000Z';
   await load();return{context,page,calls,errors,load};
  }
  try{
+  await conditionalJournal();
   let f=await fixture();
   await f.page.locator('#executionRows').getByRole('button',{name:'查看操作详情'}).click();
   await f.page.waitForFunction(()=>document.getElementById('engineeringTaskBody').textContent.includes('两个映射块已写入'));

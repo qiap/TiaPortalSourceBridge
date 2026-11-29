@@ -45,7 +45,7 @@ namespace TiaPortalSourceBridge.Openness
         }
     }
 
-    internal sealed class PlcContext
+    internal sealed partial class PlcContext
     {
         public object Software { get; private set; }
         public object DeviceItem { get; private set; }

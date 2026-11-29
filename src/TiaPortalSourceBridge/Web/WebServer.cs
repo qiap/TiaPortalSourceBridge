@@ -308,7 +308,7 @@ namespace TiaPortalSourceBridge.Web
                     response.Headers.Remove("Access-Control-Allow-Origin");
                     response.Headers["Cache-Control"] = "no-store";
                     if (request.HttpMethod != "GET") SendJson(response, 405, new { error = "仅支持读取" });
-                    else SendJson(response, 200, new { tasks = ActionRunner.ExecutionRecords(_configPath) });
+                    else SendExecutionRecords(context);
                     return;
                 }
                 if (HandleMcpControl(context,path)) return;
@@ -349,50 +349,18 @@ namespace TiaPortalSourceBridge.Web
 
         private void ServeStaticFile(HttpListenerContext context, string path)
         {
-            HttpListenerResponse response = context.Response;
-            string rootDir = Path.GetDirectoryName(_configPath);
-            string webDir = Path.Combine(rootDir, "web");
-
-            if (path == "/" || string.IsNullOrWhiteSpace(path))
-            {
-                path = "/index.html";
-            }
-
-            string relativePath = path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
-            string localFilePath = Path.Combine(webDir, relativePath);
-
-            if (File.Exists(localFilePath))
-            {
-                string ext = Path.GetExtension(localFilePath).ToLowerInvariant();
-                string contentType = "text/html; charset=utf-8";
-                if (ext == ".css") contentType = "text/css; charset=utf-8";
-                else if (ext == ".js") contentType = "application/javascript; charset=utf-8";
-                else if (ext == ".json") contentType = "application/json; charset=utf-8";
-                else if (ext == ".svg") contentType = "image/svg+xml";
-                else if (ext == ".ico") contentType = "image/x-icon";
-                else if (ext == ".png") contentType = "image/png";
-
-                byte[] bytes = File.ReadAllBytes(localFilePath);
-                response.ContentType = contentType;
-                response.ContentLength64 = bytes.Length;
-                response.OutputStream.Write(bytes, 0, bytes.Length);
-                response.Close();
+            string webDir = Path.Combine(Path.GetDirectoryName(_configPath), "web");
+            if (path == "/" || string.IsNullOrWhiteSpace(path)) path = "/index.html";
+            string root = Path.GetFullPath(webDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string file = Path.GetFullPath(Path.Combine(root, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)));
+            StaticAsset asset = file.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? GetStaticAsset(file) : null;
+            if (asset == null && path == "/index.html") asset = embeddedDashboard.Value;
+            if (asset == null) {
+                context.Response.StatusCode = 404;
+                context.Response.Close();
                 return;
             }
-
-            // Fallback to embedded default HTML
-            if (path == "/index.html" || path == "/")
-            {
-                byte[] htmlBytes = Encoding.UTF8.GetBytes(EmbeddedAssets.GetDashboardHtml());
-                response.ContentType = "text/html; charset=utf-8";
-                response.ContentLength64 = htmlBytes.Length;
-                response.OutputStream.Write(htmlBytes, 0, htmlBytes.Length);
-                response.Close();
-                return;
-            }
-
-            response.StatusCode = 404;
-            response.Close();
+            SendAsset(context, asset);
         }
 
         private static string GetQueryParam(HttpListenerRequest request, string name)
@@ -946,8 +914,16 @@ namespace TiaPortalSourceBridge.Web
                 return;
             }
 
+            if (path == "/api/project/browse" || path == "/api/index/declarations")
+            {
+                HandleDashboardLookup(context, path, rootDir);
+                return;
+            }
+
             if ((path.Equals("/api/project/switch", StringComparison.OrdinalIgnoreCase) || path.Equals("/api/project/select", StringComparison.OrdinalIgnoreCase)) && method == "POST")
             {
+                response.Headers.Remove("Access-Control-Allow-Origin");
+                response.Headers["Cache-Control"]="no-store";
                 string body = ReadBody(request);
                 var map = RequestJson().Deserialize<Dictionary<string, object>>(body);
                 string newPath = map != null && map.ContainsKey("project_path") ? Convert.ToString(map["project_path"]) : "";
@@ -958,13 +934,17 @@ namespace TiaPortalSourceBridge.Web
                     return;
                 }
 
+                // Validate the extension, existence and upgrade policy before recording a new target.
+                try { _config.OverrideProject(newPath); }
+                catch (ArgumentException ex) { SendJson(response,400,new {error=ex.Message}); return; }
+                catch (FileNotFoundException ex) { SendJson(response,400,new {error=ex.Message}); return; }
+
                 var recent = RecentSettings.Load(rootDir);
                 if (!PathsEqual(recent.LastProjectPath,newPath)) { recent.LastPlcName=""; _config.PlcName=""; }
                 recent.LastProjectPath = Path.GetFullPath(newPath);
                 _lastDetectedLiveProject = recent.LastProjectPath;
                 recent.AddRecentProject(recent.LastProjectPath);
                 recent.Save();
-                _config.OverrideProject(newPath, true);
 
 
                 SendJson(response, 200, new Dictionary<string, object>

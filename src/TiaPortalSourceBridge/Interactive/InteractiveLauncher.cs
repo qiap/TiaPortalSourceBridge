@@ -8,10 +8,17 @@ namespace TiaPortalSourceBridge.Interactive
     {
         public static string ChooseProject(string lastProjectPath)
         {
+            return ChooseProject(lastProjectPath, null);
+        }
+
+        internal static string ChooseProject(string lastProjectPath, IWin32Window owner)
+        {
             using (OpenFileDialog dialog = new OpenFileDialog())
             {
                 dialog.Title = "选择 TIA Portal 项目";
-                dialog.Filter = "TIA Portal V16–V21 项目|*.ap16;*.ap17;*.ap18;*.ap19;*.ap20;*.ap21;*.als16;*.als17;*.als18;*.als19;*.als20;*.als21|所有文件 (*.*)|*.*";
+                dialog.Filter = "TIA Portal V16–V21 项目|*.ap16;*.ap17;*.ap18;*.ap19;*.ap20;*.ap21;*.als16;*.als17;*.als18;*.als19;*.als20;*.als21";
+                if (owner == null) dialog.Filter += "|所有文件 (*.*)|*.*";
+                dialog.RestoreDirectory = true;
                 dialog.CheckFileExists = true;
                 dialog.Multiselect = false;
 
@@ -22,7 +29,7 @@ namespace TiaPortalSourceBridge.Interactive
                     if (File.Exists(lastProjectPath)) dialog.FileName = Path.GetFileName(lastProjectPath);
                 }
 
-                return dialog.ShowDialog() == DialogResult.OK ? dialog.FileName : "";
+                return (owner == null ? dialog.ShowDialog() : dialog.ShowDialog(owner)) == DialogResult.OK ? dialog.FileName : "";
             }
         }
 

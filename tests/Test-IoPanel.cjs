@@ -17,7 +17,7 @@ const get = id => { if (!elements.has(id)) elements.set(id, new Element()); retu
 get('ioArea').value = 'IO';
 const requests = [];
 let revision = 0, dataDelay, exportCount = 0;
-let readResult, statusResult, referenceDelay, exportDelay, hangRequest = false, hangBody = false;
+let readResult, readDelay, statusResult, referenceDelay, exportDelay, hangRequest = false, hangBody = false;
 const fixture = () => ({ page: 1, page_size: 100, total: 120, total_all: 130, tables: ['//IO'], tables_read: 1, tables_total: 1,
   read_completed_utc: '2026-11-03T10:00:00Z', reference_source: 'test', reference_coverage: 'partial', warnings: [],
   rows: [{ id: 'motor', name: 'Motor ' + revision, address: '%I0.0', data_type: 'Bool', comment: '<script>text</script>', table: 'IO', reference_count: revision }] });
@@ -32,7 +32,7 @@ const context = vm.createContext({
     if (hangRequest) return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted')), {once: true}));
     const u = new URL(url, 'http://localhost'); requests.push({ path: u.pathname, query: u.searchParams, options });
     let data;
-    if (u.pathname.endsWith('/read')) { revision++; data = readResult === undefined ? { id: 'job' + revision } : readResult; }
+    if (u.pathname.endsWith('/read')) { revision++; data = readResult === undefined ? { id: 'job' + revision } : readResult; if (readDelay) await readDelay; }
     else if (u.pathname.endsWith('/status')) data = statusResult === undefined ? { state: 'completed', message: 'done' } : statusResult;
     else if (u.pathname.endsWith('/data')) { data = fixture(); if (dataDelay) await dataDelay; }
     else if (u.pathname.endsWith('/references')) { if(referenceDelay) await referenceDelay; data = { name: 'Motor', total: 0, references: [], coverage: 'partial' }; }
@@ -106,5 +106,18 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   await tick(); context.currentStatus.target_plc='PLC3'; context.ioTargetChanged();
   rejectReference(new Error('old target failure')); await oldReference;
   assert.doesNotMatch(get('ioMessage').textContent,/old target failure/,'Late reference failures cannot overwrite new target feedback');
+  referenceDelay=null;
+  let allowStart; readDelay=new Promise(resolve=>{allowStart=resolve;});
+  const oldStart=context.ioRead(); await tick();
+  context.currentStatus.target_plc='PLC-temporary';context.ioTargetChanged();
+  context.currentStatus.target_plc='PLC3';context.ioTargetChanged();
+  readDelay=null; await context.ioRead();
+  const newest=context.cylinderIoState().id, polls=requests.filter(r=>r.path.endsWith('/status')).length;
+  allowStart(); await oldStart;
+  assert.ok(newest && context.cylinderIoState().id===newest,'Round-trip target switch cannot revive an earlier read');
+  assert.equal(requests.filter(r=>r.path.endsWith('/status')).length,polls,'Late start cannot poll an abandoned job');
+  context.currentStatus.target_token='replacement-service';context.ioTargetChanged();
+  assert.equal(context.cylinderIoState().id,'','A restarted dashboard cannot reuse the previous service snapshot ID');
+  assert.equal(get('ioExportButton').disabled,true);
   console.log('PASS: I/O panel refresh, filters, safe text, export, malformed responses, timeouts and stale targets.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

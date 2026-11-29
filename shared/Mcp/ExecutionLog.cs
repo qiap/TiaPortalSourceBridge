@@ -21,12 +21,23 @@ namespace TiaPortalSourceBridge.Mcp
         public string updated { get; set; }
         public int pid { get; set; }
         public long processStart { get; set; }
+
+        internal ExecutionRecord Copy() { return (ExecutionRecord)MemberwiseClone(); }
     }
 
     // One atomic snapshot per invocation. Different processes never write the same task.
     internal sealed class ExecutionLog
     {
         private const int KeepFinished = 100;
+        private const int MaxCachedFinished = 256;
+        private static readonly object finishedGate = new object();
+        private sealed class FinishedFile
+        {
+            internal long Ticks, Length;
+            internal ExecutionRecord Record;
+        }
+        private static readonly Dictionary<string, FinishedFile> finishedFiles =
+            new Dictionary<string, FinishedFile>(StringComparer.OrdinalIgnoreCase);
         private readonly string directory;
         private readonly ExecutionRecord record;
         internal string Id { get { return record.id; } }
@@ -80,17 +91,46 @@ namespace TiaPortalSourceBridge.Mcp
         private static IEnumerable<FileInfo> Recent(string dir, string pattern)
         { return new DirectoryInfo(dir).GetFiles(pattern).OrderByDescending(f => f.LastWriteTimeUtc); }
 
+        private static ExecutionRecord ReadRecord(FileInfo file, JavaScriptSerializer json)
+        {
+            using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream)) return json.Deserialize<ExecutionRecord>(reader.ReadToEnd());
+        }
+
+        private static ExecutionRecord ReadFinished(FileInfo file, JavaScriptSerializer json, HashSet<string> visible)
+        {
+            // A finished file is atomically published. Other processes can still rotate or replace it.
+            lock (finishedGate) {
+                FinishedFile saved;
+                long ticks = file.LastWriteTimeUtc.Ticks, length = file.Length;
+                if (finishedFiles.TryGetValue(file.FullName, out saved) && saved.Ticks == ticks && saved.Length == length)
+                    return saved.Record.Copy();
+
+                var row = ReadRecord(file, json);
+                if (row.status != "running" && row.status != "waiting") {
+                    if (finishedFiles.Count >= MaxCachedFinished && saved == null) {
+                        // At most KeepFinished visible files per call, even across many config roots.
+                        foreach (string key in finishedFiles.Keys.Where(k => !visible.Contains(k)).ToArray())
+                            finishedFiles.Remove(key);
+                    }
+                    finishedFiles[file.FullName] = new FinishedFile { Ticks = ticks, Length = length, Record = row.Copy() };
+                }
+                return row;
+            }
+        }
+
         internal static ExecutionRecord[] Read(string config)
         {
             string dir = DirectoryFor(config);
             if (!Directory.Exists(dir)) return new ExecutionRecord[0];
             var rows = new Dictionary<string, ExecutionRecord>();
             var json = new JavaScriptSerializer();
-            foreach (var file in Recent(dir, "*.active").Concat(Recent(dir, "*.done").Take(KeepFinished))) {
+            var activeFiles = Recent(dir, "*.active").ToArray();
+            var finished = Recent(dir, "*.done").Take(KeepFinished).ToArray();
+            var visible = new HashSet<string>(finished.Select(file => file.FullName), StringComparer.OrdinalIgnoreCase);
+            foreach (var file in activeFiles.Concat(finished)) {
                 try {
-                    ExecutionRecord row;
-                    using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                    using (var reader = new StreamReader(stream)) row = json.Deserialize<ExecutionRecord>(reader.ReadToEnd());
+                    var row = file.Extension == ".done" ? ReadFinished(file, json, visible) : ReadRecord(file, json);
                     if ((row.status == "running" || row.status == "waiting") &&
                         (file.Extension == ".done" || !OwnerIsAlive(row))) {
                         row.status = "unknown";
@@ -100,7 +140,7 @@ namespace TiaPortalSourceBridge.Mcp
                     rows[row.id] = row;
                 } catch (IOException) { /* File rotated or completed during this read. */ }
             }
-            var ordered = rows.Values.OrderByDescending(r => r.updated, StringComparer.Ordinal);
+            var ordered = rows.Values.OrderByDescending(r => r.updated, StringComparer.Ordinal).ThenBy(r => r.id, StringComparer.Ordinal);
             return ordered.Where(r => r.status == "running" || r.status == "waiting").Concat(
                 ordered.Where(r => r.status != "running" && r.status != "waiting").Take(KeepFinished)).ToArray();
         }

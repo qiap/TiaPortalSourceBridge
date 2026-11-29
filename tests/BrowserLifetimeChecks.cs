@@ -8,12 +8,14 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using TiaPortalSourceBridge.Web;
+using TiaPortalSourceBridge.Mcp;
 internal static class BrowserLifetimeChecks
 {
     private static int checks;
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
     private static void Check(bool condition, string name) { checks++; if (!condition) throw new Exception(name); }
-    private static string Request(WebServer server, HttpListener listener, string url, string path, string body, int expectedStatus)
+    private static string Request(WebServer server, HttpListener listener, string url, string path, string body, int expectedStatus,
+        string validator = null, Action<HttpWebResponse> inspect = null)
     {
         Exception failure = null;
         var handler = new Thread(() => {
@@ -22,6 +24,7 @@ internal static class BrowserLifetimeChecks
         }) { IsBackground = true };
         handler.Start();
         var request = (HttpWebRequest)WebRequest.Create(url + path); request.Timeout = 5000;
+        if (validator != null) request.Headers["If-None-Match"] = validator;
         if (body != null) {
             request.Method = "POST"; request.ContentType = "application/json";
             byte[] bytes = Encoding.UTF8.GetBytes(body); request.ContentLength = bytes.Length;
@@ -32,6 +35,7 @@ internal static class BrowserLifetimeChecks
         catch (WebException ex) { response = (HttpWebResponse)ex.Response; if (response == null) throw; }
         string result;
         using (response) using (var reader = new StreamReader(response.GetResponseStream())) {
+            if (inspect != null) inspect(response);
             Check((int)response.StatusCode == expectedStatus, path + " HTTP status"); result = reader.ReadToEnd();
         }
         Check(handler.Join(5000) && failure == null, path + " request finishes");
@@ -68,11 +72,34 @@ internal static class BrowserLifetimeChecks
                 return "fixture: one table unavailable";
             }), "start monitored task");
             Check(started.WaitOne(5000), "progress available before completion");
-            string live = Request(server, listener, url, "/api/execution-log", null, 200);
+            string liveTag = null;
+            string live = Request(server, listener, url, "/api/execution-log", null, 200, null,
+                response => liveTag = response.Headers["ETag"]);
+            Check(liveTag != null && liveTag.StartsWith("W/"), "running log returns a weak validator");
+            Check(Request(server, listener, url, "/api/execution-log", null, 304, liveTag) == "", "unchanged active log has no body");
             Check(live.Contains("reading table 2") && live.Contains("\"running\""), "live progress visible while task blocked");
             release.Set();
             Check(SpinWait.SpinUntil(() => Directory.GetFiles(Path.Combine(root,"logs","execution"), "*.done").Length == 1, 5000), "result persisted");
-            string finished = Request(server, listener, url, "/api/execution-log", null, 200);
+            string finalTag = null;
+            string finished = Request(server, listener, url, "/api/execution-log", null, 200, liveTag,
+                response => finalTag = response.Headers["ETag"]);
+            Check(finalTag != liveTag, "finishing a task changes its validator");
+            string record = Directory.GetFiles(Path.Combine(root,"logs","execution"), "*.done")[0];
+            var original = ExecutionLog.Read(config)[0].message;
+            ExecutionLog.Read(config)[0].message = "caller edit";
+            using (var denyRead = File.Open(record, FileMode.Open, FileAccess.Read, FileShare.None)) {
+                Check(ExecutionLog.Read(config)[0].message == original, "warm terminal reads neither open the file nor share caller state");
+                Check(Request(server, listener, url, "/api/execution-log", null, 304, finalTag) == "", "private terminal log revalidates without reopening its history");
+            }
+            var edited = new JavaScriptSerializer().Deserialize<ExecutionRecord>(File.ReadAllText(record));
+            edited.target = "replacement";
+            File.WriteAllText(record, new JavaScriptSerializer().Serialize(edited));
+            File.SetLastWriteTimeUtc(record,DateTime.UtcNow.AddSeconds(-4));
+            Check(Request(server, listener, url, "/api/execution-log", null, 200, finalTag).Contains("replacement"),
+                "same record id, status, progress and updated string with changed target invalidates both caches");
+            File.Delete(record);
+            Check(Request(server, listener, url, "/api/execution-log", null, 200, finalTag).Contains("\"tasks\":[]"),
+                "deleted terminal files disappear on next poll");
             Check(finished.Contains("\"warning\"") && finished.Contains("one table unavailable"), "partial completion has a distinct status");
             var partial = (HttpWebRequest)WebRequest.Create(url + "/api/build");
             partial.Timeout = 5000;
@@ -84,7 +111,23 @@ internal static class BrowserLifetimeChecks
             using (partial.EndGetResponse(pending)) {
                 typeof(WebServer).GetMethod("ProcessRequest", PrivateInstance).Invoke(server, new object[] { context });
             }
-            Check(Request(server, listener, url, "/", null, 200) == "refresh-check", "delayed refresh serves dashboard");
+            string assetTag = null;
+            Check(Request(server, listener, url, "/", null, 200, null, response => {
+                assetTag = response.Headers["ETag"];
+                Check(response.Headers["Cache-Control"] == "no-cache", "static resource revalidates");
+            }) == "refresh-check", "delayed refresh serves dashboard");
+            string assetPath = Path.Combine(root, "web", "index.html");
+            using (var denyRead = File.Open(assetPath, FileMode.Open, FileAccess.Read, FileShare.None)) {
+                Check(Request(server, listener, url, "/", null, 304, "\"old\", W/" + assetTag) == "", "matching validator list yields empty 304");
+                Check(Request(server, listener, url, "/index.html", null, 200, "\"old\"") == "refresh-check", "warm asset read does not open its file");
+            }
+            File.WriteAllText(assetPath,"updated-check");
+            File.SetLastWriteTimeUtc(assetPath,DateTime.UtcNow.AddSeconds(-6));
+            Check(Request(server, listener, url, "/", null, 200, assetTag) == "updated-check", "same-length changed resource returns fresh bytes");
+            File.WriteAllText(assetPath,"refresh-check");
+            File.SetLastWriteTimeUtc(assetPath,DateTime.UtcNow.AddSeconds(-3));
+            Check(Request(server, listener, url, "/absent.js", null, 404, "*") == "", "missing file still returns 404");
+            Request(server, listener, url, "/api/execution-log", "{}", 405, "*");
             lock (gate) { leases.Heartbeat("sleeping-tab", DateTime.UtcNow.AddSeconds(-120)); }
             Thread.Sleep(1200);
             lock (gate) { Check(leases.Count == 0, "expired page is removed from active count"); }

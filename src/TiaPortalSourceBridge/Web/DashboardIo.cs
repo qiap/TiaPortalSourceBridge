@@ -13,13 +13,26 @@ namespace TiaPortalSourceBridge.Web
         private sealed class IoJob
         {
             public string id, project, plc, state = "reading", message = "准备读取", error = "";
-            public IoSnapshot result;
+            public IoSnapshot result, preview;
+            public bool publishPoints;
             public bool cached;
             public Action<string> report;
         }
         private readonly object ioGate = new object();
         private readonly Dictionary<string, IoJob> ioJobs = new Dictionary<string, IoJob>();
         private void IoProgress(IoJob job, string message) { lock (ioGate) job.message = message; if (job.report != null) job.report(message); }
+        private void PublishIoPoints(IoJob job, IoSnapshot working)
+        {
+            working.points_read_utc = DateTime.UtcNow.ToString("o");
+            if (!job.publishPoints) return;
+            // Later mapping and cross-reference passes mutate the working rows.
+            var preview = new IoSnapshot { project_path = working.project_path, plc_name = working.plc_name,
+                read_started_utc = working.read_started_utc, points_read_utc = working.points_read_utc,
+                tables_read = working.tables_read, tables_total = working.tables_total, warnings = working.warnings.ToList(),
+                rows = working.rows.OrderBy(r => r.area).ThenBy(IoTable.SortAddress).ThenBy(r => r.name).Select(r => r.CopyPoint()).ToList() };
+            lock (ioGate) job.preview = preview;
+            IoProgress(job, "点位已读取，正在整理程序引用与映射");
+        }
         private void ReadIo(IoJob job)
         {
             try {
@@ -40,6 +53,7 @@ namespace TiaPortalSourceBridge.Web
                         } catch (Exception ex) { result.warnings.Add(table.name + "：" + ex.Message); }
                     }
                     if (result.tables_read == 0) throw new InvalidOperationException("尚无可读的变量表源码，请先从博途重新读取。");
+                    PublishIoPoints(job, result);
                     var blocks = store.IoBlocks(job.plc);
                     result.cylinderBlocks = blocks;
                     IoMapping.Expand(result,blocks,store.IoSource);
@@ -61,6 +75,7 @@ namespace TiaPortalSourceBridge.Web
                             result.tables_read++;
                         } catch (Exception ex) { result.warnings.Add("变量表 " + unit + "/" + group + "/" + name + " 读取失败：" + ex.Message); }
                     }
+                    PublishIoPoints(job, result);
                     bool native = projectVersion == "V21";
                     if (native) {
                         result.reference_source = "V21 官方交叉引用";
@@ -105,9 +120,9 @@ namespace TiaPortalSourceBridge.Web
                 result.cylinderProgramsTotal = programCoverage[0]; result.cylinderProgramsRead = programCoverage[1];
                 result.rows = result.rows.OrderBy(r => r.area).ThenBy(IoTable.SortAddress).ThenBy(r => r.name).ToList();
                 result.read_completed_utc = DateTime.UtcNow.ToString("o");
-                lock (ioGate) { job.result = result; job.state = "completed"; job.message = result.warnings.Count == 0 ? "读取完成" : "读取完成，存在不完整项，请查看说明"; }
+                lock (ioGate) { job.result = result; job.preview = null; job.state = "completed"; job.message = result.warnings.Count == 0 ? "读取完成" : "读取完成，存在不完整项，请查看说明"; }
             } catch (Exception ex) {
-                lock (ioGate) { job.state = "failed"; job.error = ex.Message; job.message = "读取失败"; }
+                lock (ioGate) { job.preview = null; job.result = null; job.state = "failed"; job.error = ex.Message; job.message = "读取失败"; }
                 throw;
             }
         }
@@ -140,7 +155,7 @@ namespace TiaPortalSourceBridge.Web
                 if (plc.Length == 0 || !File.Exists(project) || !actionTargets.Verify(project, plc, Text(map, "target_token"))) {
                     SendJson(response, 409, new { error = "请先选择有效工程与 PLC，等待识别完成后重新读取" }); return true;
                 }
-                var job = new IoJob { id = Guid.NewGuid().ToString("N"), project = project, plc = plc, cached = Text(map, "mode") == "source" };
+                var job = new IoJob { id = Guid.NewGuid().ToString("N"), project = project, plc = plc, publishPoints = true, cached = Text(map, "mode") == "source" };
                 lock (ioGate) {
                     if (!ActionRunner.StartIoRead(_configPath, project, plc, report => {
                         job.report = report;
@@ -154,12 +169,17 @@ namespace TiaPortalSourceBridge.Web
             }
             if (request.HttpMethod != "GET") { SendJson(response, 405, new { error = "不支持的请求方法" }); return true; }
             IoJob found;
+            IoSnapshot snapshot;
+            int version;
             lock (ioGate) {
                 if (!ioJobs.TryGetValue(GetQueryParam(request, "id"), out found)) { SendJson(response, 404, new { error = "读取结果已过期，请重新读取" }); return true; }
-                if (path == "/api/io/status") { SendJson(response, 200, new { id = found.id, state = found.state, message = found.message, error = found.error }); return true; }
-                if (found.state != "completed") { SendJson(response, 409, new { error = "读取尚未完成" }); return true; }
+                snapshot = found.state == "completed" ? found.result : found.state == "reading" ? found.preview : null;
+                version = snapshot == null ? 0 : found.state == "completed" ? 2 : 1;
+                if (path == "/api/io/status") { SendJson(response, 200, new { id = found.id, state = found.state, message = found.message, error = found.error,
+                    data_available = snapshot != null, data_version = version, references_pending = version == 1,
+                    points_read_utc = snapshot == null ? null : snapshot.points_read_utc, read_completed_utc = snapshot == null ? null : snapshot.read_completed_utc }); return true; }
+                if (version == 0 || version == 1 && path != "/api/io/data") { SendJson(response, 409, new { error = "读取尚未完成" }); return true; }
             }
-            IoSnapshot snapshot = found.result;
             if (path == "/api/io/cylinder-blocks") {
                 var hosts = snapshot.cylinderBlocks.Where(b => b.language != "DB").Select(b => new { b.id, b.group, b.name, b.unit_name });
                 SendJson(response, 200, new { blocks = hosts, warnings = snapshot.warnings.Count }); return true;
@@ -191,12 +211,13 @@ namespace TiaPortalSourceBridge.Web
                 int page; if (!int.TryParse(GetQueryParam(request, "page"), out page) || page < 1) page = 1;
                 page = Math.Min(page, Math.Max(1, (filtered.Length + 99) / 100));
                 SendJson(response, 200, new { id = found.id, project_path = snapshot.project_path, plc_name = snapshot.plc_name, read_started_utc = snapshot.read_started_utc, read_completed_utc = snapshot.read_completed_utc,
+                    data_available = true, data_version = version, references_pending = version == 1, points_read_utc = snapshot.points_read_utc,
                     tables_read = snapshot.tables_read, tables_total = snapshot.tables_total, reference_source = snapshot.reference_source, reference_coverage = snapshot.reference_coverage, warnings = snapshot.warnings,
                     total = filtered.Length, total_all = snapshot.rows.Count, page = page, page_size = 100,
                     groups = snapshot.rows.SelectMany(ProjectGroups).SelectMany(Parents).Distinct().OrderBy(g => g).ToArray(),
                     declared_bits = true,
                     tables = snapshot.rows.Where(r => !string.IsNullOrEmpty(r.table)).Select(r => r.unit + "/" + r.group + "/" + r.table).Distinct().ToArray(),
-                    rows = filtered.Skip((page - 1) * 100).Take(100).Select(r => new { r.id, r.table, r.group, r.unit, r.name, r.address, r.area, r.data_type, r.comment, r.value, r.mapping_group, r.mapping_fc, r.carrier, r.origin, reference_count = r.references.Count }).ToArray() }); return true;
+                    rows = filtered.Skip((page - 1) * 100).Take(100).Select(r => new { r.id, r.table, r.group, r.unit, r.name, r.address, r.area, r.data_type, r.comment, r.value, r.mapping_group, r.mapping_fc, r.carrier, r.origin, reference_count = version == 1 ? (int?)null : r.references.Count }).ToArray() }); return true;
             }
             if (path == "/api/io/references") {
                 var row = snapshot.rows.FirstOrDefault(r => r.id == GetQueryParam(request, "row"));
