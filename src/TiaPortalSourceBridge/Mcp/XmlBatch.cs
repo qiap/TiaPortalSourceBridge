@@ -50,6 +50,7 @@ namespace TiaPortalSourceBridge.Mcp
     internal sealed class XmlBatchResult
     {
         public bool saved { get { return false; } }
+        public bool outcome_unknown { get { return items != null && items.Any(x => x.status == "outcome_unknown" || (x.status == "imported" && (!compiled || x.verification != "matched"))); } }
         public bool ok { get; set; }
         public bool compiled { get; set; }
         public int? error_count { get; set; }

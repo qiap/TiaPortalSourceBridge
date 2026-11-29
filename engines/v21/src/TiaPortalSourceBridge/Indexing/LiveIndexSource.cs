@@ -7,7 +7,7 @@ using TiaPortalSourceBridge.Openness;
 
 namespace TiaPortalSourceBridge.Indexing
 {
-    internal sealed class LiveIndexSource
+    internal sealed partial class LiveIndexSource
     {
         private readonly OpennessSession session;
         private Dictionary<string, Dictionary<string, object>> hardwareRowsByPath;
@@ -22,9 +22,9 @@ namespace TiaPortalSourceBridge.Indexing
             {
                 var plc = session.SelectPlc(name); var ops = new BlockOperations(session, plc);
                 foreach (var b in ops.GetCachedBlocks(true))
-                    rows.Add(IndexEntry.Create("plc.block", name, b.GroupPath, b.Name, b.Language, Convert.ToString(b.Number), b.UnitName, b.Namespace, BuildBlockStamp(b)));
+                    rows.Add(IndexEntry.Create("plc.block", name, b.GroupPath, b.Name, b.Language, Convert.ToString(b.Number), b.UnitName, b.Namespace, b.IndexStamp));
                 foreach (var b in ops.GetCachedTypes(true))
-                    rows.Add(IndexEntry.Create("plc.type", name, b.GroupPath, b.Name, string.IsNullOrEmpty(b.Language) ? "UDT" : b.Language, "", b.UnitName, b.Namespace, BuildBlockStamp(b)));
+                    rows.Add(IndexEntry.Create("plc.type", name, b.GroupPath, b.Name, string.IsNullOrEmpty(b.Language) ? "UDT" : b.Language, "", b.UnitName, b.Namespace, b.IndexStamp));
                 CatalogTags(Api.Get(plc.Software, "TagTableGroup", false), "", name, "", rows);
                 foreach (object unit in SoftwareUnitHelper.GetUnits(Api, plc))
                 {
@@ -53,14 +53,6 @@ namespace TiaPortalSourceBridge.Indexing
             }
             catch (Exception ex) { warnings.Add("Hardware catalog: " + ex.Message); }
             return rows;
-        }
-        private static string BuildBlockStamp(CachedBlockEntry b)
-        {
-            if (b == null) return "";
-            if (string.IsNullOrEmpty(b.ModifiedDate) && string.IsNullOrEmpty(b.CodeModifiedDate) && string.IsNullOrEmpty(b.InterfaceModifiedDate))
-                return "";
-            return (b.ModifiedDate ?? "") + "|" + (b.CodeModifiedDate ?? "") + "|" + (b.InterfaceModifiedDate ?? "") + "|"
-                + (b.IsConsistent.HasValue ? (b.IsConsistent.Value ? "1" : "0") : "") + "|" + (b.Namespace ?? "");
         }
         private void CatalogTags(object group, string path, string owner, string unitName, List<IndexEntry> rows)
         {
@@ -99,12 +91,19 @@ namespace TiaPortalSourceBridge.Indexing
             }
             var plc = session.SelectPlc(entry.owner); var ops = new BlockOperations(session, plc);
             string unitName = entry.unit_name ?? "";
-            if (entry.kind == "plc.block") return ops.Read(entry.name, entry.group.Length == 0 ? "/" : entry.group, unitName);
+            if (entry.kind == "plc.block")
+            {
+                var block = ops.FindSingleBlockFast(entry.name, entry.group.Length == 0 ? "/" : entry.group, unitName);
+                return VerifiedExport(entry, block.Item, () => ops.Export(block.Item));
+            }
             if (entry.kind == "plc.tags") return ops.ReadTagTable(entry.name, entry.group, unitName);
             var item = ops.GetCachedTypes().SingleOrDefault(e => e.Name == entry.name && e.GroupPath == entry.group && string.Equals(e.UnitName ?? "", unitName, StringComparison.OrdinalIgnoreCase));
             if (item == null) { plc.InvalidateTypeCache(); item = ops.GetCachedTypes().Single(e => e.Name == entry.name && e.GroupPath == entry.group && string.Equals(e.UnitName ?? "", unitName, StringComparison.OrdinalIgnoreCase)); }
             string temp = Path.Combine(Path.GetTempPath(), "tia-index-" + Guid.NewGuid().ToString("N") + ".xml");
-            try { Api.Invoke(item.Item, "Export", new FileInfo(temp), Api.EnumValue("Siemens.Engineering.ExportOptions", "WithDefaults")); return File.ReadAllText(temp); }
+            try { return VerifiedExport(entry, item.Item, () => {
+                Api.Invoke(item.Item, "Export", new FileInfo(temp), Api.EnumValue("Siemens.Engineering.ExportOptions", "WithDefaults"));
+                return File.ReadAllText(temp);
+            }); }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }
         internal static IndexContent Hardware(string json)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using TiaPortalSourceBridge.Configuration;
@@ -42,6 +42,7 @@ namespace TiaPortalSourceBridge
             }
 
             string command = args[0].Trim().ToLowerInvariant();
+            if (!RuntimeIntegrity.CheckStartup(command)) return 2;
             if (command == "list-apis")
             {
                 var versions = Enumerable.Range(16, 6).Select(major => {
@@ -57,8 +58,10 @@ namespace TiaPortalSourceBridge
             if (command == "create-shortcuts")
                 return DashboardShortcut.Create(configPath, args.Contains("--folder-only"), args.Contains("--notify"));
 
-            if (command == "mcp-project-worker")
+            if (command == "mcp-project-worker") {
+                WorkerParentLifetime.Start();
                 return new McpServer(configPath, true).Run();
+            }
 
             if (command == "list-portals" || command == "discover-projects")
                 return VersionedCli.Discover(configPath, args.Contains("--portal-version") ? GetOption(args, "--portal-version") : null, GetOption(args, "--project"));
@@ -74,9 +77,9 @@ namespace TiaPortalSourceBridge
             if (command == "stop-mcp")
                 return McpHostProcess.Stop(configPath);
 
-            if (command == "mcp")
+            if (command == "mcp" || command == "mcp-dashboard-client")
             {
-                return new McpServer(configPath).Run();
+                return new McpServer(configPath,false,true).Run();
             }
 
             if (command == "web" || command == "dashboard" || command == "gui")
@@ -150,7 +153,7 @@ namespace TiaPortalSourceBridge
                 Console.WriteLine("项目: " + config.ProjectPath);
                 Console.WriteLine("源码目录: " + config.SourceDirectory);
 
-                using (OpennessSession session = OpennessSession.Open(config))
+                return CliEngineering.Run(command,args,config,projectOverride,GetOption(args,"--operation-id"),session =>
                 {
                     int legacyExitCode;
                     if (LegacyOp270Tools.TryExecute(command, delegate(string opt) { return GetOption(args, opt); }, session, out legacyExitCode))
@@ -175,7 +178,7 @@ namespace TiaPortalSourceBridge
                             if (result.FailureCount != 0)
                             {
                                 foreach (ImportFailure failure in result.Failures)
-                                    Console.Error.WriteLine(failure.Entry.Name + ": " + failure.RetryError);
+                                    Console.Error.WriteLine(failure.Entry.Name + ": " + failure.FirstError);
                                 continue;
                             }
                             CompileSummary summary = session.CompileHmi(hmi);
@@ -324,6 +327,7 @@ namespace TiaPortalSourceBridge
                         bool saveAfterImport = config.SaveProjectAfterImport;
                         config.SaveProjectAfterImport = false;
                         ImportResult result = new PlcImporter(config, session).Import(plc);
+                        int hmiCompileErrors = 0;
                         foreach (HmiContext hmi in session.GetHmis())
                         {
                             Console.WriteLine("导入 HMI: " + hmi.DisplayName);
@@ -331,28 +335,33 @@ namespace TiaPortalSourceBridge
                             result.SuccessCount += hmiResult.SuccessCount;
                             result.FailureCount += hmiResult.FailureCount;
                             result.Failures.AddRange(hmiResult.Failures);
+                            if (hmiResult.SuccessCount > 0 && hmiResult.FailureCount == 0) {
+                                var compiled = session.CompileHmi(hmi);
+                                hmiCompileErrors += compiled.ErrorCount;
+                                Console.WriteLine("HMI 编译 " + hmi.DisplayName + "：" + compiled.ErrorCount + " 个错误；详情 " + WriteCompileLog(configPath, compiled));
+                            }
                         }
-                        if (result.FailureCount == 0 && saveAfterImport)
+                        if (result.FailureCount == 0 && hmiCompileErrors == 0 && saveAfterImport)
                         {
                             session.SaveProject();
                             Console.WriteLine("PLC/HMI 全部导入成功，TIA Portal 项目已保存。");
                         }
-                        else if (result.FailureCount > 0 && saveAfterImport)
+                        else if ((result.FailureCount > 0 || hmiCompileErrors > 0) && saveAfterImport)
                         {
-                            Console.WriteLine("存在导入失败项，未保存项目；请在 TIA Portal 中检查后手动保存或关闭项目放弃更改。");
+                            Console.WriteLine("存在导入或 HMI 编译错误，未保存项目；请在 TIA Portal 中检查后手动保存或关闭项目放弃更改。");
                         }
                         Console.WriteLine("PLC/HMI 导入完成: " + result.SuccessCount + " 个对象，失败 " + result.FailureCount + " 个。");
                         if (!string.IsNullOrWhiteSpace(result.ErrorLogPath))
                         {
                             Console.WriteLine("失败详情: " + result.ErrorLogPath);
                         }
-                        return result.FailureCount == 0 ? 0 : 1;
+                        return result.FailureCount == 0 && hmiCompileErrors == 0 ? 0 : 1;
                     }
 
                     Console.Error.WriteLine("未知命令: " + command);
                     PrintUsage();
                     return 2;
-                }
+                });
             }
             catch (OperationCanceledException ex)
             {
@@ -447,6 +456,8 @@ namespace TiaPortalSourceBridge
             Console.WriteLine("TIA Portal Source Bridge (v" + ProductVersion.Release + ")");
             Console.WriteLine();
             Console.WriteLine("用法:");
+            Console.WriteLine("  TiaPortalSourceBridge.exe project-activity --project <工程>    查看执行中与未决操作编号");
+            Console.WriteLine("  TiaPortalSourceBridge.exe resolve-operation --project <工程> --operation-id <编号> --confirm    人工核对工程后登记未决结果已处理");
             Console.WriteLine("  TiaPortalSourceBridge.exe list-apis  （查看本机自动发现的 V16–V21 Openness DLL）");
             Console.WriteLine("  TiaPortalSourceBridge.exe web [--port <端口>] [--no-browser] [--config <config.json>]");
 

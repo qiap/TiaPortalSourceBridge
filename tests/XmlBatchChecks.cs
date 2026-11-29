@@ -24,6 +24,7 @@ internal static class XmlBatchChecks
                 i=>{stage("verify",i);i.verification=fail=="different"?"different":"matched";},
                 r=>{log.Add("phase:"+r.phase);if(r.phase=="verify")log.Add("readback:"+r.current_block+":"+string.Join(",",r.items.Select(i=>i.verification)));});
             check(result.ok==(fail==""), "failure must not report success: "+fail);
+            check(result.outcome_unknown == (fail == "import" || fail == "compile" || fail == "verify" || fail == "different"), "unconfirmed native import/compile/readback must retain project guard: " + fail);
             check(log.IndexOf("phase:preflight") < log.IndexOf("preflightA"), "preflight announced before work");
             check(log.Count(x=>x=="compile") <= 1,"one compile maximum");
             if(fail=="preflight" || fail=="backup")

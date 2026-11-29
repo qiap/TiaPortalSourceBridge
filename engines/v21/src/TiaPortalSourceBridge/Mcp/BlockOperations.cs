@@ -26,7 +26,7 @@ namespace TiaPortalSourceBridge.Mcp
 
     internal sealed class BlockOperations
     {
-        private static readonly Regex SourceHeaderRegex = new Regex(
+        internal static readonly Regex SourceHeaderRegex = new Regex(
             @"(?:^|\r|\n)\s*(?:FUNCTION_BLOCK|FUNCTION|DATA_BLOCK|ORGANIZATION_BLOCK|TYPE)\s+(?:""([^""]+)""|([A-Za-z_][A-Za-z0-9_]*))",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -92,7 +92,7 @@ namespace TiaPortalSourceBridge.Mcp
             if (match == null) return "";
             try
             {
-                return ops.Backup(match.Item, match.Name, match.GroupPath, isType ? "Type" : "Block", backupRoot);
+                return ops.Backup(match.Item, match.Name, match.GroupPath, isType ? "Type" : "Block", backupRoot, "", match.UnitName ?? "");
             }
             catch
             {
@@ -390,7 +390,7 @@ namespace TiaPortalSourceBridge.Mcp
             string backup = "新变量表，无原备份";
             if (existingAnywhere != null)
             {
-                backup = Backup(existingAnywhere.Item2, name, existingAnywhere.Item1, "TagTable", backupRoot);
+                backup = Backup(existingAnywhere.Item2, name, existingAnywhere.Item1, "TagTable", backupRoot, "", (unitName ?? "").Trim());
             }
 
             string file = Path.Combine(Path.GetTempPath(), "tia-tagtable-" + Guid.NewGuid().ToString("N") + ".xml");
@@ -436,7 +436,7 @@ namespace TiaPortalSourceBridge.Mcp
             string backup = "已按请求跳过备份";
             if (!skipBackup)
                 using (OperationMetrics.Measure("backup"))
-                    backup = BackupRecord.Write(backupRoot, entry.Name, snapshot.Xml, _session.GetProjectPath(), _plc.DisplayName, entry.GroupPath, "Block", entry.Name);
+                    backup = BackupRecord.Write(backupRoot, entry.Name, snapshot.Xml, _session.GetProjectPath(), _plc.DisplayName, entry.GroupPath, "Block", entry.Name, entry.UnitName ?? "");
             object container = SoftwareUnitHelper.ResolveContainer(Api, _plc, entry.UnitName);
             object group = ResolveGroup(Api.Get(container, "BlockGroup", true), entry.GroupPath, false);
             string file = Path.Combine(Path.GetTempPath(), "tia-graph-import-" + Guid.NewGuid().ToString("N") + ".xml");
@@ -680,7 +680,7 @@ namespace TiaPortalSourceBridge.Mcp
             throw new InvalidOperationException("程序块 '" + displayName + "' 的语言为 " + language + "，不支持导出传统外部源文件；在 TIA V21 中请优先使用 tia_read_document (.s7dcl) 或 tia_read_block (XML)。");
         }
 
-        private string ExportReadableSource(object container, object targetItem, string extension)
+        internal string ExportReadableSource(object container, object targetItem, string extension)
         {
             string tempFile = Path.Combine(Path.GetTempPath(), "tia-src-" + Guid.NewGuid().ToString("N") + extension);
             try
@@ -739,7 +739,7 @@ namespace TiaPortalSourceBridge.Mcp
                 string.Equals(api.GetString(item, "Name"), name, StringComparison.OrdinalIgnoreCase));
         }
 
-        private CachedBlockEntry FindSingleBlockFast(string name, string groupPath, string unitName = "")
+        internal CachedBlockEntry FindSingleBlockFast(string name, string groupPath, string unitName = "")
         {
             if (string.IsNullOrWhiteSpace(name))
                 throw new InvalidOperationException("block_name 不能为空。");
@@ -802,7 +802,7 @@ namespace TiaPortalSourceBridge.Mcp
                 && (!scoped || string.Equals(e.GroupPath, normalizedGroup, StringComparison.OrdinalIgnoreCase))).ToArray();
         }
 
-        private string Export(object item, bool stripDocumentInfo = false)
+        internal string Export(object item, bool stripDocumentInfo = false)
         {
             string file = Path.Combine(Path.GetTempPath(), "tia-block-" + Guid.NewGuid().ToString("N") + ".xml");
             try
@@ -926,7 +926,7 @@ namespace TiaPortalSourceBridge.Mcp
             string backup = "新块，无原块备份";
             if (existing != null && !skipBackup)
             {
-                using (OperationMetrics.Measure("backup")) backup = Backup(existing, name, existingAnywhere.GroupPath, "Block", backupRoot);
+                using (OperationMetrics.Measure("backup")) backup = Backup(existing, name, existingAnywhere.GroupPath, "Block", backupRoot, "", normUnit);
             }
             else if (existing != null) backup = "已按请求跳过备份";
 
@@ -1052,7 +1052,7 @@ namespace TiaPortalSourceBridge.Mcp
                     items = results.ToArray()
                 };
                 return Tuple.Create(res, ok);
-            });
+            }, true);
 
             if (outcome.rolled_back)
             {
@@ -1128,7 +1128,7 @@ namespace TiaPortalSourceBridge.Mcp
                         normalizedGroup = existingEntry.GroupPath;
                     }
                     string bkp = Backup(existingEntry.Item, existingEntry.Name, existingEntry.GroupPath,
-                        isUdt ? "Type" : "Block", backupRoot);
+                        isUdt ? "Type" : "Block", backupRoot, "", normUnit);
                     backups.Add(bkp);
                 }
             }
@@ -1264,7 +1264,7 @@ namespace TiaPortalSourceBridge.Mcp
                     rolled_back = !ok,
                     items = results.ToArray()
                 }, ok);
-            });
+            }, true);
         }
 
         public string RestoreBackup(string backupFilePath, string groupPath, string backupRoot, string unitName = "")
@@ -1287,6 +1287,7 @@ namespace TiaPortalSourceBridge.Mcp
             string normUnit = (unitName ?? "").Trim();
             if (record != null)
             {
+                record.CheckUnit(normUnit);
                 if (record.Kind != kind || !string.Equals(record.Name, name, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("备份对象类型或名称与元数据不一致。");
                 if (!string.IsNullOrWhiteSpace(groupPath)
@@ -1350,7 +1351,7 @@ namespace TiaPortalSourceBridge.Mcp
             }
             object container = SoftwareUnitHelper.ResolveContainer(Api, _plc, normUnit);
             object group = ResolveGroup(Api.Get(container, "TypeGroup", true), normalizedGroup, true);
-            string backup = existing == null ? "新 UDT，无原备份" : Backup(existing.Item, name, existing.GroupPath, "Type", backupRoot);
+            string backup = existing == null ? "新 UDT，无原备份" : Backup(existing.Item, name, existing.GroupPath, "Type", backupRoot, "", normUnit);
             string file = Path.Combine(Path.GetTempPath(), "tia-type-restore-" + Guid.NewGuid().ToString("N") + ".xml");
             try
             {
@@ -1394,7 +1395,7 @@ namespace TiaPortalSourceBridge.Mcp
             if (blockMatches.Length == 1)
             {
                 CachedBlockEntry target = blockMatches[0];
-                string backup = Backup(target.Item, target.Name, target.GroupPath, "Block", backupRoot, "deleted-");
+                string backup = Backup(target.Item, target.Name, target.GroupPath, "Block", backupRoot, "deleted-", normUnit);
                 _session.RunInTransaction("Delete Block " + target.Name, true, delegate
                 {
                     Api.Invoke(target.Item, "Delete");
@@ -1416,7 +1417,7 @@ namespace TiaPortalSourceBridge.Mcp
             if (typeMatches.Length == 1)
             {
                 CachedBlockEntry target = typeMatches[0];
-                string backup = Backup(target.Item, target.Name, target.GroupPath, "Type", backupRoot, "deleted-udt-");
+                string backup = Backup(target.Item, target.Name, target.GroupPath, "Type", backupRoot, "deleted-udt-", normUnit);
                 _session.RunInTransaction("Delete Type " + target.Name, true, delegate
                 {
                     Api.Invoke(target.Item, "Delete");
@@ -1453,10 +1454,10 @@ namespace TiaPortalSourceBridge.Mcp
             }
         }
 
-        private string Backup(object item, string name, string group, string kind, string root, string prefix = "")
+        private string Backup(object item, string name, string group, string kind, string root, string prefix = "", string unitName = null)
         {
             return BackupRecord.Write(root, prefix + name, Export(item, false), _session.GetProjectPath(),
-                _plc.DisplayName, group, kind, name);
+                _plc.DisplayName, group, kind, name, unitName);
         }
 
         private object ResolveGroup(object root, string normalizedGroupPath, bool createIfMissing)

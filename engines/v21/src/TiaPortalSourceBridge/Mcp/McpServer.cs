@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -80,6 +80,19 @@ namespace TiaPortalSourceBridge.Mcp
             return 0;
         }
 
+        internal string HostReply(Dictionary<string,object> request)
+        {
+            using (var reply = new StringWriter()) {
+                var previous = _protocolOutput;
+                _protocolOutput = reply;
+                try {
+                    Handle(request);
+                } catch (Exception ex) { WriteError(Value(request,"id"), -32603, RootMessage(ex)); }
+                finally { _protocolOutput = previous; }
+                return reply.ToString();
+            }
+        }
+
         private void Handle(Dictionary<string, object> request)
         {
             object id = Value(request, "id");
@@ -135,6 +148,11 @@ namespace TiaPortalSourceBridge.Mcp
             return CallValidatedTool(name, args);
         }
 
+        private void CheckSnapshotProfile(string name,string version)
+        {
+            PortalToolProfiles.RequireSnapshot(_configPath,name);
+        }
+
         private void ValidateRoute(Dictionary<string, object> args)
         {
             string requested = PortalRoute.Requested(args);
@@ -145,6 +163,7 @@ namespace TiaPortalSourceBridge.Mcp
         {
             string responseMode = StringArg(args, "response_mode");
             if (responseMode.Length > 0 && responseMode != "full" && responseMode != "compact") throw new ArgumentException("response_mode 必须为 full 或 compact。");
+            if (CanUseSnapshot(name,args)) return ReadSnapshot(name,args);
             _knownTools = new HashSet<string>(ToolDefinitions().Cast<Dictionary<string, object>>().Select(t => Convert.ToString(t["name"])), StringComparer.Ordinal);
             if (!_knownTools.Contains(name)) throw new ArgumentException("未知或当前配置已禁用的工具：" + name);
             if (name == "tia_get_programming_preferences") return ReadProgrammingPreferences();
@@ -229,6 +248,8 @@ namespace TiaPortalSourceBridge.Mcp
             }
 
             string projectPath = ResolveProjectPath(StringArg(args, "project_path"));
+            if (_projects==null && StringArg(args,"project_path").Length==0)
+                return ExecuteImplicitProject(name,args,projectPath);
             AppConfig config = NewProjectConfig(projectPath, StringArg(args, "plc_name"), StringArg(args, "source_directory"));
 
             if (IsIndexTool(name)) return CallIndexTool(name, args, config);
@@ -280,7 +301,7 @@ namespace TiaPortalSourceBridge.Mcp
                         CompileSummary summary = session.CompileHmi(target); result["compiled"] = true;
                         result["error_count"] = summary.ErrorCount; result["warning_count"] = summary.WarningCount; result["compile_report"] = summary.ToReport(); failed |= summary.ErrorCount > 0;
                     }
-                    catch (Exception ex) { failed = true; result["compile_error"] = RootMessage(ex); }
+                    catch (Exception ex) { failed = true; result["compile_error"] = RootMessage(ex); result["outcome_unknown"] = ProjectOperationGuard.IsTransportFailure(ex); }
                     return ToolResult(dryRun ? "HMI 导入预检查；尚未写入。请核对未验证项目。" : "HMI 写入及回读核验结果；编译通过不能替代类型和绑定核验。尚未保存。", failed, result);
                 }
                 if (name == "tia_list_plcs")
@@ -767,7 +788,10 @@ namespace TiaPortalSourceBridge.Mcp
                     plc.InvalidateTypeCache();
                     foreach (HmiContext hmi in session.GetHmis())
                     {
-                        ImportResult hmiResult = new HmiImporter(config, session.Api).Import(hmi);
+                        ImportResult hmiResult = new HmiImporter(config, session.Api).Import(hmi, null, () => {
+                            CompileSummary compiled = session.CompileHmi(hmi);
+                            if (compiled.ErrorCount != 0) throw new InvalidOperationException(compiled.ToReport());
+                        });
                         result.SuccessCount += hmiResult.SuccessCount;
                         result.FailureCount += hmiResult.FailureCount;
                     }
@@ -802,7 +826,7 @@ namespace TiaPortalSourceBridge.Mcp
             catch (Exception ex)
             {
                 return ToolResult("导入已执行但编译失败；未保存。备份：" + backup + "；" + RootMessage(ex), true,
-                    Dict("saved", false, "backup", backup));
+                    Dict("saved", false, "backup", backup, "outcome_unknown", ProjectOperationGuard.IsTransportFailure(ex)));
             }
             return ToolResult(prefixMessage + "备份：" + backup + Environment.NewLine + summary.ToReport(),
                 summary.ErrorCount > 0,
@@ -841,7 +865,7 @@ namespace TiaPortalSourceBridge.Mcp
             catch (Exception ex)
             {
                 return ToolResult(message + "编译未完成：" + RootMessage(ex), true,
-                    Dict("saved", false, "batch", batch, "compiled", false, "compile_error", RootMessage(ex)));
+                    Dict("saved", false, "batch", batch, "compiled", false, "compile_error", RootMessage(ex), "outcome_unknown", ProjectOperationGuard.IsTransportFailure(ex)));
             }
         }
 

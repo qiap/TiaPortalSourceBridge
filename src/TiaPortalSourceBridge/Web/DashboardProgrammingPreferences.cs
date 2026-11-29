@@ -29,7 +29,7 @@ namespace TiaPortalSourceBridge.Web
             try {
                 if(request.HttpMethod=="POST") {
                     if(request.ContentLength64<0||request.ContentLength64>8192){SendJson(response,413,new{error="偏好请求过大。"});return true;}
-                    var args=_json.Deserialize<Dictionary<string,object>>(ReadBody(request));
+                    var args=RequestJson().Deserialize<Dictionary<string,object>>(ReadBody(request));
                     if(args==null||!args.ContainsKey("revision"))throw new ArgumentException("缺少编程偏好版本，请重新读取。");
                     var p=ProgrammingPreferences.Save(_configPath,Text(args,"language"),Text(args,"placement"),Text(args,"revision"));
                     SendJson(response,200,new{preferences=p});

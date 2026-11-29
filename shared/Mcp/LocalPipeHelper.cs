@@ -42,7 +42,7 @@ namespace TiaPortalSourceBridge.Mcp
         /// Uses PIPE_REJECT_REMOTE_CLIENTS to block remote SMB clients without denying
         /// NetworkSid, so same-user local SSH sessions (e.g. mcp-client over ssh) can connect.
         /// </summary>
-        internal static NamedPipeServerStream CreateLocalServerPipe(string pipeName, int bufferSize, bool asynchronous)
+        internal static NamedPipeServerStream CreateLocalServerPipe(string pipeName, int bufferSize, bool asynchronous, uint maxInstances = 1)
         {
             PipeSecurity security = new PipeSecurity();
             security.SetAccessRuleProtection(true, false);
@@ -65,7 +65,7 @@ namespace TiaPortalSourceBridge.Mcp
                     "\\\\.\\pipe\\" + pipeName,
                     openMode,
                     pipeMode,
-                    1,
+                    maxInstances,
                     (uint)bufferSize,
                     (uint)bufferSize,
                     0,

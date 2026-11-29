@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -7,27 +7,54 @@ namespace TiaPortalSourceBridge.Mcp
 {
     internal sealed partial class McpServer
     {
+        private delegate bool ForwardEngineering(string name, Dictionary<string,object> args, out Dictionary<string,object> result);
+        private ForwardEngineering forwardEngineering = null;
+        // Only standalone raw workers can reach project dispatch without a router-supplied project_path.
+        // Bind the discovery result before entering a guarded invocation, before any engineering mutation.
+        private Dictionary<string,object> ExecuteImplicitProject(string name, Dictionary<string,object> args, string project)
+        {
+            var bound = new Dictionary<string,object>(args);
+            bound["project_path"] = project;
+            ValidateRoute(bound);
+            return ExecuteLoggedTool(name,bound);
+        }
         private Dictionary<string, object> ExecuteLoggedTool(string name, Dictionary<string, object> args)
         {
             // Only the client-facing server records the call. Project workers execute
             // the same RPC internally and would otherwise report it a second time.
             ExecutionLog log = null;
             ProjectOperationGuard operation = null;
-            if (_projects != null) {
-                var target = new[] { StringArg(args, "project_path"), StringArg(args, "plc_name"),
-                    StringArg(args, "block_name"), StringArg(args, "table_name") };
-                log = ExecutionLog.Begin(_configPath, "MCP", name, string.Join(" · ", target.Where(s => !string.IsNullOrWhiteSpace(s))));
-            }
             try {
+                if (_projects == null) WorkerParentLifetime.Enter(ProjectOperationGuard.IsMutation(name,args));
                 ValidateRoute(args);
                 string project = StringArg(args, "project_path");
-                if (_projects == null && !string.IsNullOrWhiteSpace(project))
-                    operation = ProjectOperationGuard.Enter(project, name, StringArg(args, "bridge_operation_id"), ProjectOperationGuard.IsMutation(name, args));
+                bool snapshot = CanUseSnapshot(name,args);
+                string mode=StringArg(args,"response_mode");
+                if (mode!="" && mode!="compact" && mode!="full") throw new ArgumentException("response_mode 必须为 full 或 compact。");
+                Dictionary<string,object> forwarded;
+                if (!snapshot && forwardEngineering != null && forwardEngineering(name,args,out forwarded)) return forwarded;
+                if (_projects != null) {
+                    var target = new[] { project, StringArg(args, "plc_name"), StringArg(args, "block_name"), StringArg(args, "table_name") };
+                    log = ExecutionLog.Begin(_configPath, "MCP", name, string.Join(" · ", target.Where(s => !string.IsNullOrWhiteSpace(s))));
+                }
+                if (_projects == null && !string.IsNullOrWhiteSpace(project) && !snapshot) {
+                    bool mutation = ProjectOperationGuard.IsMutation(name,args);
+                    operation = ProjectOperationGuard.Enter(project, name, StringArg(args,"bridge_operation_id"),mutation,
+                        mutation ? ProjectOperationGuard.RequestKey(args) : null);
+                }
                 preparedIndexContext = null;
-                InvalidateIndexBeforeMutation(name, args);
-                var result = CallValidatedTool(name, args);
-                AttachIndexHint(name, args, result);
-                if (operation != null) operation.Complete(Equals(Value(result, "isError"), true));
+                if (project.Length>0) {
+                    try { InvalidateIndexBeforeMutation(name, args); }
+                    catch { if (operation!=null) operation.Complete(true); throw; }
+                }
+                var result = snapshot ? ReadSnapshot(name,args) : CallValidatedTool(name, args);
+                if (_projects!=null || project.Length>0) AttachIndexHint(name, args, result);
+                if (operation != null) {
+                    object resultData = Value(result, "structuredContent");
+                    bool uncertain = Equals(IndexProperty(resultData, "outcome_unknown"), true) ||
+                        Equals(IndexProperty(resultData, "state"), "outcome_unknown");
+                    if (!uncertain) operation.Complete(Equals(Value(result, "isError"), true));
+                }
                 if (log != null) {
                     bool failed = Equals(Value(result, "isError"), true);
                     var data = Value(result, "structuredContent") as Dictionary<string, object>;
@@ -45,13 +72,15 @@ namespace TiaPortalSourceBridge.Mcp
                 }
                 return result;
             } catch (Exception ex) {
+                if (operation != null && !ProjectOperationGuard.IsTransportFailure(ex)) operation.Complete(true);
                 string message = RootMessage(ex);
                 if (log != null) log.Update(ex is TimeoutException ? "unknown" : "failed", message, true);
                 var failure = ToolResult("操作失败：" + message, true, null);
                 failure["diagnostic"] = ToolTextSummary.Failure(name, args, ex, message);
                 return failure;
             } finally {
-                if (operation != null) operation.Dispose();
+                try { if (operation != null) operation.Dispose(); }
+                finally { if (_projects == null) WorkerParentLifetime.Leave(); }
             }
         }
     }

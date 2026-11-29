@@ -1,4 +1,4 @@
-﻿/*********************************************************************
+/*********************************************************************
  * NetToPLCsim, Netzwerkanbindung fuer PLCSIM
  * 
  * Copyright (C) 2011-2016 Thomas Wiens, th.wiens@gmx.de
@@ -81,26 +81,21 @@ namespace PlcsimS7online
             m_opcode6_response1_was_received = false;
         }
 
+        public void Connect() { ConnectPlcsimStatemachine(); }
+
+        public void SendPdu(byte[] pdu)
+        {
+            if (m_PlcsimConnectionState != PlcsimConnectionState.Connected)
+                throw new InvalidOperationException("S7ONLINE driver is disconnected.");
+            SendDataToPlcsim(pdu);
+        }
+
+        public void Shutdown() { ExitThisThread(); }
+
         protected override void WndProc(ref Message m)
         {
             switch (m.Msg)
             {
-                case WM_M_CONNECTPLCSIM:
-                    ConnectPlcsimStatemachine();
-                    break;
-                case WM_M_SENDDATA:
-                    if (m.LParam != IntPtr.Zero)
-                    {
-                        if (m_PlcsimConnectionState == PlcsimConnectionState.Connected)
-                        {
-                            WndProcMessage msg = GetReceivedMessage(ref m);
-                            SendDataToPlcsim(msg);
-                        }
-                    }
-                    break;
-                case WM_M_EXIT:
-                    ExitThisThread();
-                    break;
                 case WM_SINEC:
                     switch (m_PlcsimConnectionState)
                     {
@@ -148,9 +143,7 @@ namespace PlcsimS7online
                 return;
             }
 
-            GCHandle handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
-            S7OexchangeBlock rec = (S7OexchangeBlock)Marshal.PtrToStructure(handle.AddrOfPinnedObject(), typeof(S7OexchangeBlock));
-            handle.Free();
+            S7OexchangeBlock rec = ReadBlock(buffer);
 
             if (rec.opcode == 6 && rec.response == 1)
             {
@@ -171,6 +164,12 @@ namespace PlcsimS7online
             }
             else if (rec.opcode == 7 && rec.response == 3)
             {
+                if (rec.fill_length_1 > rec.user_data_1.Length)
+                {
+                    SendErrorMessage("Invalid S7ONLINE receive length.");
+                    ExitThisThread();
+                    return;
+                }
                 byte[] recbytes = new byte[rec.fill_length_1];
                 Array.Copy(rec.user_data_1, recbytes, rec.fill_length_1);
 
@@ -188,7 +187,7 @@ namespace PlcsimS7online
             }
         }
 
-        private void SendDataToPlcsim(WndProcMessage msg)
+        private void SendDataToPlcsim(byte[] pdu)
         {
             if (++m_user >= 32000) m_user = 1;
             S7OexchangeBlock snd = GetNewS7OexchangeBlock(user: m_user, rb_type: 2, subsystem: 0x40, opcode: 6, response: 0xff);
@@ -197,11 +196,11 @@ namespace PlcsimS7online
             snd.application_block_opcode = m_application_block_opcode;
             snd.application_block_subsystem = m_application_block_subsystem;
 
-            snd.fill_length_1 = (ushort)msg.pdu.Length;
-            snd.seg_length_1 = (ushort)msg.pdu.Length;
+            snd.fill_length_1 = (ushort)pdu.Length;
+            snd.seg_length_1 = (ushort)pdu.Length;
 
             snd.user_data_1 = new byte[SIZE_OF_USER_DATA_1];
-            Array.Copy(msg.pdu, snd.user_data_1, msg.pdu.Length);
+            Array.Copy(pdu, snd.user_data_1, pdu.Length);
 
             SendS7OExchangeBlockToPlcsim(snd);
         }
@@ -210,7 +209,6 @@ namespace PlcsimS7online
         {
             S7OexchangeBlock fdr;
             S7OexchangeBlock rec;
-            IntPtr ptr;
 
             switch (m_PlcsimConnectionState)
             {
@@ -221,6 +219,7 @@ namespace PlcsimS7online
                         SendConnectErrorMessage("ERROR: SCP_open failed");
                         m_PlcsimConnectionState = PlcsimConnectionState.NotConnected;
                         ExitThisThread();
+                        return;
                     }
                     SetSinecHWndMsg(m_connectionHandle, this.Handle, WM_SINEC);
 
@@ -255,12 +254,8 @@ namespace PlcsimS7online
                     ud_cfg.destination_3 = m_PlcIPAddress.GetAddressBytes()[2];
                     ud_cfg.destination_4 = m_PlcIPAddress.GetAddressBytes()[3];
 
-                    ptr = Marshal.AllocHGlobal(Marshal.SizeOf(ud_cfg));
-                    Marshal.StructureToPtr(ud_cfg, ptr, false);
                     fdr.user_data_1 = new byte[SIZE_OF_USER_DATA_1];
-                    Marshal.Copy(ptr, fdr.user_data_1, 0, Marshal.SizeOf(ud_cfg));
-                    Marshal.DestroyStructure(ptr, typeof(UserDataConnectionConfigS7));
-                    Marshal.FreeHGlobal(ptr);
+                    WriteInlineStruct(ud_cfg, fdr.user_data_1);
 
                     SendS7OExchangeBlockToPlcsim(fdr);
 

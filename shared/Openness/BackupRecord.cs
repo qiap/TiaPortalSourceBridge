@@ -12,13 +12,14 @@ namespace TiaPortalSourceBridge.Openness
         public string ProjectPath { get; set; }
         public string Plc { get; set; }
         public string GroupPath { get; set; }
+        public string UnitName { get; set; }
         public string Kind { get; set; }
         public string Name { get; set; }
         public string CreatedAtUtc { get; set; }
         public string Sha256 { get; set; }
 
         public static string Write(string root, string label, string xml, string project, string plc,
-            string group, string kind, string name)
+            string group, string kind, string name, string unitName = null)
         {
             Directory.CreateDirectory(root);
             string path = Path.Combine(root, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + "-"
@@ -27,7 +28,7 @@ namespace TiaPortalSourceBridge.Openness
             var record = new BackupRecord
             {
                 Version = 1, ProjectPath = Path.GetFullPath(project), Plc = plc,
-                GroupPath = PathTools.NormalizeGroupPath(group), Kind = kind, Name = name,
+                GroupPath = PathTools.NormalizeGroupPath(group), UnitName = unitName, Kind = kind, Name = name,
                 CreatedAtUtc = DateTime.UtcNow.ToString("o"), Sha256 = Hash(xml)
             };
             // Both files must be durable before the caller changes the engineering object.
@@ -50,6 +51,13 @@ namespace TiaPortalSourceBridge.Openness
                 || !string.Equals(record.Plc, plc, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("备份所属工程或 PLC 与当前目标不一致，拒绝恢复。");
             return record;
+        }
+
+        internal void CheckUnit(string targetUnit)
+        {
+            // Legacy metadata predates Software Units. New unit-bound records require an explicit matching target.
+            if (UnitName != null && !String.Equals(UnitName, (targetUnit ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("备份的软件单元与选择的目标不一致：" + UnitName);
         }
 
         private static string Hash(string xml)

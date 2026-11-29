@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -299,7 +299,7 @@ namespace TiaPortalSourceBridge.Openness
             try
             {
                 FileInfo path = Api.Get(_project, "Path", false) as FileInfo;
-                return path != null && !string.IsNullOrWhiteSpace(path.FullName);
+                return path != null && PathsEqual(path.FullName, _config.ProjectPath);
             }
             catch
             {

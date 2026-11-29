@@ -12,16 +12,22 @@ namespace TiaPortalSourceBridge.Indexing
     internal sealed partial class ProjectIndexStore
     {
         internal readonly string Root;
-        private readonly string projectFile, version, currentProjectPath;
+        private readonly string projectFile, version, currentProjectPath, projectPathHash;
         private long catalogStamp;
         private IndexCatalog catalog;
         private readonly Dictionary<string, IndexContent> memory = new Dictionary<string, IndexContent>();
+        private readonly Queue<KeyValuePair<string,long>> contentOrder = new Queue<KeyValuePair<string,long>>();
+        private long contentBytes;
+        private Dictionary<string,string> checkpointRows;
+        private string checkpointHeader;
+        private long checkpointCharacters;
         private string CatalogFile { get { return Path.Combine(Root, "catalog.json"); } }
         private string DirtyFile { get { return Path.Combine(Root, "dirty.json"); } }
         internal bool Exists { get { return File.Exists(CatalogFile); } }
         internal ProjectIndexStore(string projectPath, string version)
         {
             string full = Path.GetFullPath(projectPath); currentProjectPath = full; projectFile = Path.GetFileName(full); this.version = version;
+            projectPathHash = IndexJson.Hash(full.ToUpperInvariant());
             Root = Path.Combine(Path.GetDirectoryName(full), ".tia-source-index", projectFile);
         }
         internal IDisposable Lock()
@@ -30,23 +36,96 @@ namespace TiaPortalSourceBridge.Indexing
             return new FileStream(Path.Combine(Root, "write.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         private static void Atomic(string path, string text)
+        { Atomic(path, writer => writer.Write(text)); }
+        private static void Atomic(string path, Action<TextWriter> write)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)); string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try { File.WriteAllText(temp, text, new UTF8Encoding(false)); if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path); }
+            try
+            {
+                using (var writer = new StreamWriter(temp, false, new UTF8Encoding(false), 16384)) write(writer);
+                if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
+            }
             finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+        private static string ReadShared(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
         }
         internal IndexCatalog Load()
         {
-            if (catalog != null && File.GetLastWriteTimeUtc(CatalogFile).Ticks == catalogStamp) return catalog;
-            if (!Exists) throw new InvalidOperationException("尚未建立工程索引，请调用 tia_build_project_index。");
-            catalog = IndexJson.Serializer().Deserialize<IndexCatalog>(File.ReadAllText(CatalogFile));
-            if (catalog.schema != 1 || catalog.project_file != projectFile || !string.Equals(catalog.portal_version, version, StringComparison.OrdinalIgnoreCase))
-            { catalog = null; throw new InvalidOperationException("索引格式或工程标识不匹配，请重新建立目录。"); }
-            catalogStamp = File.GetLastWriteTimeUtc(CatalogFile).Ticks; return catalog;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                long stamp = File.GetLastWriteTimeUtc(CatalogFile).Ticks;
+                if (catalog != null && stamp == catalogStamp) return catalog;
+                if (!Exists) throw new InvalidOperationException("尚未建立工程索引，请调用 tia_build_project_index。");
+                var loaded = IndexJson.Serializer().Deserialize<IndexCatalog>(ReadShared(CatalogFile));
+                if (stamp != File.GetLastWriteTimeUtc(CatalogFile).Ticks) continue;
+                if (loaded == null || loaded.schema != 1 || loaded.objects == null || loaded.project_file != projectFile || !string.Equals(loaded.portal_version, version, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("索引格式或工程标识不匹配，请重新建立目录。");
+                if (!string.IsNullOrEmpty(loaded.project_path_hash) && loaded.project_path_hash != projectPathHash)
+                    throw new InvalidOperationException("索引来自另一工程路径，请在当前工程重新建立目录。");
+                checkpointRows = null; catalogStamp = stamp; catalog = loaded; return catalog;
+            }
+            throw new IOException("读取期间索引目录连续变化，请重新读取。");
         }
-        private void Save() { Atomic(CatalogFile, IndexJson.Serializer().Serialize(catalog)); catalogStamp = File.GetLastWriteTimeUtc(CatalogFile).Ticks; }
+        private void Save(IndexEntry changed = null)
+        {
+            try
+            {
+                var json = IndexJson.Serializer();
+                if (changed == null)
+                {
+                    checkpointRows = null;
+                    Atomic(CatalogFile, json.Serialize(catalog));
+                }
+                else
+                {
+                    // Each object remains independently resumable. Re-encode only the changed row.
+                    if (checkpointRows == null)
+                    {
+                        checkpointRows = catalog.objects.ToDictionary(e => e.id, e => json.Serialize(e));
+                        var metadata = json.Serialize(new { catalog.schema, catalog.project_file, catalog.project_path_hash, catalog.portal_version,
+                            catalog.built_utc, catalog.added, catalog.removed, catalog.retained, catalog.warnings });
+                        checkpointHeader = metadata.Substring(0, metadata.Length - 1) + ",\"objects\":[";
+                        checkpointCharacters = checkpointHeader.Length + 2L + Math.Max(0, checkpointRows.Count - 1) +
+                            checkpointRows.Values.Sum(row => (long)row.Length);
+                    }
+                    else
+                    {
+                        string encoded = json.Serialize(changed);
+                        checkpointCharacters += encoded.Length - checkpointRows[changed.id].Length;
+                        checkpointRows[changed.id] = encoded;
+                    }
+                    if (checkpointCharacters > json.MaxJsonLength) throw new IOException("索引目录超过本版本可读取的 64 Mi 字符上限。");
+                    Atomic(CatalogFile, writer => {
+                        writer.Write(checkpointHeader);
+                        for (int i = 0; i < catalog.objects.Count; i++)
+                        {
+                            if (i != 0) writer.Write(',');
+                            writer.Write(checkpointRows[catalog.objects[i].id]);
+                        }
+                        writer.Write("]}");
+                    });
+                }
+                catalogStamp = File.GetLastWriteTimeUtc(CatalogFile).Ticks;
+            }
+            catch { catalog = null; checkpointRows = null; throw; }
+        }
         private IndexDirty Dirty()
-        { OperationMetrics.Count("index_dirty_reads"); return File.Exists(DirtyFile) ? IndexJson.Serializer().Deserialize<IndexDirty>(File.ReadAllText(DirtyFile)) : new IndexDirty(); }
+        {
+            OperationMetrics.Count("index_dirty_reads");
+            string raw = DirtyRevision();
+            if (raw == null) return new IndexDirty();
+            try
+            {
+                var dirty = IndexJson.Serializer().Deserialize<IndexDirty>(raw);
+                if (dirty != null && dirty.names != null && (dirty.all || dirty.names.Count > 0)) return dirty;
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            return new IndexDirty { all = true, reason = "invalid_dirty_marker" };
+        }
         private static bool Affected(IndexDirty dirty, IndexEntry e) { return dirty.all || dirty.names.Any(n => string.Equals(n, e.name, StringComparison.OrdinalIgnoreCase)); }
         internal void MarkDirty(string[] names, string reason)
         {
@@ -79,11 +158,13 @@ namespace TiaPortalSourceBridge.Indexing
                 var old = new Dictionary<string, IndexEntry>();
                 if (Exists) try { old = Load().objects.ToDictionary(e => e.id); }
                 catch (Exception ex) { warnings.Add("Previous index rebuilt: " + ex.Message); catalog = null; }
+                bool legacyPath = catalog != null && string.IsNullOrEmpty(catalog.project_path_hash);
                 var dirty = Dirty();
                 // A failed/omitted subsystem scan is not evidence that its objects were deleted.
+                var scannedIds = new HashSet<string>(rows.Select(e => e.id));
                 foreach (var prior in old.Values)
                     if ((!includeHardware && prior.kind == "hardware" || warnings.Any(w => w.StartsWith("Hardware catalog:") && prior.kind == "hardware"
-                        || w.StartsWith("HMI catalog " + prior.owner + ":") && prior.kind.StartsWith("hmi."))) && !rows.Any(e => e.id == prior.id)) rows.Add(prior);
+                        || w.StartsWith("HMI catalog " + prior.owner + ":") && prior.kind.StartsWith("hmi."))) && scannedIds.Add(prior.id)) rows.Add(prior);
                 foreach (var row in rows)
                 {
                     IndexEntry prior; if (!old.TryGetValue(row.id, out prior)) continue;
@@ -93,26 +174,31 @@ namespace TiaPortalSourceBridge.Indexing
                     bool inScope = row.kind.StartsWith(rebuildKind, StringComparison.OrdinalIgnoreCase);
                     bool forced = forceAllStale && inScope;
                     bool dirtyObject = Affected(dirty, row);
-                    bool reuse = !forced && !dirtyObject && metadata && (stamped || (reconcileOnly || !inScope) && string.IsNullOrEmpty(row.source_stamp) && string.IsNullOrEmpty(prior.source_stamp));
+                    bool reuse = !legacyPath && !forced && !dirtyObject && metadata && (stamped || (reconcileOnly || !inScope) && string.IsNullOrEmpty(row.source_stamp) && string.IsNullOrEmpty(prior.source_stamp));
                     row.state = prior.content_hash.Length == 0 ? "catalog_only" : reuse ? prior.state : "stale";
                     row.freshness = stamped && reuse ? "source_stamp_matched" : "unverified_snapshot";
                     if (row.state == "stale" && !reuse)
                     {
-                        if (forced) row.freshness = "forced_refresh";
+                        if (legacyPath) row.freshness = "unbound_legacy_catalog";
+                        else if (forced) row.freshness = "forced_refresh";
                         else if (dirtyObject) row.freshness = "marked_dirty";
                         else if (!metadata) row.freshness = "metadata_changed";
                         else row.freshness = string.IsNullOrEmpty(row.source_stamp) || string.IsNullOrEmpty(prior.source_stamp)
                             ? "no_comparable_stamp" : "stamp_changed";
                     }
                 }
-                catalog = new IndexCatalog { project_file = projectFile, portal_version = version, built_utc = DateTime.UtcNow.ToString("o"), objects = rows, warnings = warnings,
+                catalog = new IndexCatalog { project_file = projectFile, project_path_hash = projectPathHash, portal_version = version, built_utc = DateTime.UtcNow.ToString("o"), objects = rows, warnings = warnings,
                     added = rows.Count(e => !old.ContainsKey(e.id)), removed = old.Keys.Except(rows.Select(e => e.id)).Count(), retained = rows.Count(e => old.ContainsKey(e.id)) };
                 Save(); if (File.Exists(DirtyFile)) File.Delete(DirtyFile);
                 OperationMetrics.Count("index_catalog_builds");
             }
             return Status();
         }
-        private string DirtyRevision() { return File.Exists(DirtyFile) ? File.ReadAllText(DirtyFile) : ""; }
+        private string DirtyRevision()
+        {
+            try { return File.Exists(DirtyFile) ? ReadShared(DirtyFile) : null; }
+            catch (FileNotFoundException) { return null; } // Consumed after File.Exists by another process.
+        }
         internal object Hydrate(IEnumerable<IndexEntry> selected, Func<IndexEntry, string> read, int limit, bool force, int timeBudgetMs = 15000)
         {
             if (limit < 1 || limit > 1000) throw new ArgumentException("max_objects 必须在1..1000。");
@@ -122,13 +208,16 @@ namespace TiaPortalSourceBridge.Indexing
             var timer = Stopwatch.StartNew(); string stop = "completed";
             using (Lock()) { Load(); ConsumeDirty(); }
             var hydrationSnapshot = Snapshot();
+            var selectionBase = Load();
+            var byId = selectionBase.objects.ToDictionary(n => n.id);
             foreach (string id in ids)
             {
-                var e = Load().objects.FirstOrDefault(n => n.id == id); if (e == null) continue;
+                IndexEntry e;
+                if (!byId.TryGetValue(id, out e)) continue;
                 if ((State(e, hydrationSnapshot) == "ready" || e.state == "error") && !force) { reused++; continue; }
                 if (attempted >= limit) { stop = "batch_limit"; break; }
                 if (attempted > 0 && timer.ElapsedMilliseconds >= timeBudgetMs) { stop = "time_budget"; break; }
-                string before = IndexJson.Serializer().Serialize(e), dirtyBefore = DirtyRevision();
+                string before = IndexJson.Serializer().Serialize(e), dirtyBefore = DirtyRevision(), catalogGeneration = selectionBase.built_utc;
                 string source = null; IndexContent content = null; Exception failure = null;
                 string reason = force ? "forced_refresh" : e.state == "stale" ? e.freshness : State(e, hydrationSnapshot);
                 int count;
@@ -145,20 +234,28 @@ namespace TiaPortalSourceBridge.Indexing
                 catch (Exception ex) { failure = ex; }
                 using (Lock())
                 {
-                    var current = Load().objects.FirstOrDefault(n => n.id == id);
-                    if (current == null || IndexJson.Serializer().Serialize(current) != before || DirtyRevision() != dirtyBefore)
+                    var latest = Load();
+                    if (!ReferenceEquals(latest, selectionBase))
+                    {
+                        byId = latest.objects.ToDictionary(n => n.id);
+                        selectionBase = latest;
+                        hydrationSnapshot = Snapshot();
+                    }
+                    IndexEntry current;
+                    if (latest.built_utc != catalogGeneration || !byId.TryGetValue(id, out current) || IndexJson.Serializer().Serialize(current) != before || DirtyRevision() != dirtyBefore)
                     { conflicts++; continue; } // Concurrent write/refresh wins; never publish an older export as fresh.
                     if (failure == null)
                     {
-                        Atomic(Path.Combine(Root, "content", content.hash + ".json"), IndexJson.Serializer().Serialize(content));
+                        string encoded = IndexJson.Serializer().Serialize(content);
+                        Atomic(Path.Combine(Root, "content", content.hash + ".json"), encoded);
                         string sourcePath = Path.Combine(Root, "source", content.hash + (e.kind == "hardware" ? ".json" : ".xml"));
-                        if (!File.Exists(sourcePath)) Atomic(sourcePath, source);
-                        memory[content.hash] = content; current.content_hash = content.hash; current.indexed_utc = DateTime.UtcNow.ToString("o");
+                        Atomic(sourcePath, source);
+                        RememberContent(content, 2L * encoded.Length); current.content_hash = content.hash; current.indexed_utc = DateTime.UtcNow.ToString("o");
                         current.state = "ready"; current.freshness = "live_read_snapshot"; current.error = ""; current.fingerprint = content.hash;
                         updated++; OperationMetrics.Count("index_objects_parsed");
                     }
                     else { current.state = "error"; current.error = failure.Message; failed++; errors.Add(new { id = e.id, name = e.name, error = failure.Message }); }
-                    Save(); // Each completed export is a resumable checkpoint; the slow call happened outside this lock.
+                    Save(current);
                 }
             }
             return new { read_reasons = reasons, updated = updated, reused = reused, failed = failed, conflicts = conflicts, stop_reason = stop, elapsed_ms = timer.ElapsedMilliseconds, errors = errors.ToArray(), status = Status() };
@@ -170,28 +267,43 @@ namespace TiaPortalSourceBridge.Indexing
                 && (group.Length == 0 || e.group == group || e.group.StartsWith(group.TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase))
                 && (name.Length == 0 || e.name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0));
         }
+        private void RememberContent(IndexContent content, long bytes)
+        {
+            const int budget = 8 * 1024 * 1024;
+            if (bytes > budget || memory.ContainsKey(content.hash)) return;
+            while (contentOrder.Count >= 128 || contentBytes + bytes > budget)
+            {
+                var oldest = contentOrder.Dequeue();
+                contentBytes -= oldest.Value; memory.Remove(oldest.Key);
+            }
+            memory.Add(content.hash, content); contentBytes += bytes;
+            contentOrder.Enqueue(new KeyValuePair<string,long>(content.hash, bytes));
+        }
         internal IndexContent Content(IndexEntry e)
         {
             if (e.content_hash.Length == 0) return null;
             if (!HashHexRegex.IsMatch(e.content_hash)) throw new InvalidOperationException("非法索引内容指纹。");
-            if (!File.Exists(Path.Combine(Root, "content", e.content_hash + ".json"))) return null;
+            string file = Path.Combine(Root, "content", e.content_hash + ".json");
+            if (!File.Exists(file)) return null;
             IndexContent c;
-            if (!memory.TryGetValue(e.content_hash, out c))
+            if (memory.TryGetValue(e.content_hash, out c)) return c;
+            var json = IndexJson.Serializer(); string encoded = ReadShared(file);
+            try { c = json.Deserialize<IndexContent>(encoded); }
+            catch (ArgumentException) { c = null; }
+            catch (InvalidOperationException) { c = null; }
+            bool hardware = e.kind == "hardware";
+            if (c == null || c.hash != e.content_hash || (!hardware && (c.parser != ContentIndexer.ParserVersion ||
+                c.object_name != e.name || !string.Equals(c.source_version, version, StringComparison.OrdinalIgnoreCase))))
             {
-                string file = Path.Combine(Root, "content", e.content_hash + ".json");
-                if (!File.Exists(file)) return null;
-                c = IndexJson.Serializer().Deserialize<IndexContent>(File.ReadAllText(file)); memory[e.content_hash] = c;
+                string source = ReadShared(Path.Combine(Root, "source", e.content_hash + (hardware ? ".json" : ".xml")));
+                c = hardware ? LiveIndexSource.Hardware(source) : ContentIndexer.Parse(source);
+                if (c.hash != e.content_hash || (!hardware && (c.object_name != e.name || !string.Equals(c.source_version, version, StringComparison.OrdinalIgnoreCase))))
+                    throw new IOException("源快照与目录指纹或对象身份不一致，请重新读取：" + e.name);
+                encoded = json.Serialize(c);
+                using (Lock()) Atomic(file, encoded);
+                OperationMetrics.Count("index_local_reparses");
             }
-            if (c.parser != ContentIndexer.ParserVersion && e.kind != "hardware")
-            {
-                string source = Path.Combine(Root, "source", e.content_hash + ".xml");
-                if (File.Exists(source))
-                {
-                    c = ContentIndexer.Parse(File.ReadAllText(source)); memory[e.content_hash] = c;
-                    using (Lock()) Atomic(Path.Combine(Root, "content", e.content_hash + ".json"), IndexJson.Serializer().Serialize(c));
-                    OperationMetrics.Count("index_local_reparses");
-                }
-            }
+            RememberContent(c, 2L * encoded.Length);
             return c;
         }
         // A query observes one dirty snapshot; no persistent cache hides external edits.
@@ -205,6 +317,15 @@ namespace TiaPortalSourceBridge.Indexing
             { All = dirty.all; Names = new HashSet<string>(dirty.names, StringComparer.OrdinalIgnoreCase); }
         }
         private QueryState Snapshot() { return new QueryState(Dirty()); }
+        internal IndexEntry[] DashboardSearch(string query, string kindFilter)
+        {
+            var entries = Load().objects;
+            var snapshot = Snapshot();
+            return entries.Where(e => (string.IsNullOrEmpty(kindFilter) || string.Equals(e.kind,kindFilter,StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrEmpty(query) || (e.name ?? "").IndexOf(query,StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 (e.group ?? "").IndexOf(query,StringComparison.OrdinalIgnoreCase) >= 0 || (e.owner ?? "").IndexOf(query,StringComparison.OrdinalIgnoreCase) >= 0))
+                .Take(150).Select(e => e.WithQueryState(State(e,snapshot))).ToArray();
+        }
         internal object DashboardSummary()
         {
             var c = Load();
@@ -227,6 +348,7 @@ namespace TiaPortalSourceBridge.Indexing
             foreach (var e in c.objects)
             { if (State(e, snapshot) == "ready") ready++; if (e.state == "error") errors++; }
             return new { schema = c.schema, project_file = c.project_file, portal_version = c.portal_version, catalog_built_utc = c.built_utc,
+                path_binding = string.IsNullOrEmpty(c.project_path_hash) ? "legacy_unverified" : "matched",
                 total = c.objects.Count, ready = ready, catalog_changes = new { added = c.added, removed = c.removed, retained = c.retained },
                 layers = c.objects.GroupBy(e => e.kind.StartsWith("plc.") ? "plc" : e.kind.StartsWith("hmi.") ? "hmi" : "hardware").Select(g => new { layer = g.Key, total = g.Count(), ready = g.Count(e => State(e, snapshot) == "ready"), errors = g.Count(e => e.state == "error") }).ToArray(),
                 pending = c.objects.Count - ready, errors = errors,
@@ -334,6 +456,7 @@ namespace TiaPortalSourceBridge.Indexing
                 references = c == null ? new object[0] : c.references.OrderByDescending(r => Score(r.target, terms)).Take(facts).Select(r => (object)new { relation = r.relation, target = r.target.Length > 500 ? r.target.Substring(0, 500) : r.target, location = r.location, evidence = r.evidence }).ToArray(),
                 io_mappings = c == null ? new object[0] : c.mappings.Take(facts).Select(m => (object)new { source = m.source, target = m.target, location = m.location, source_addresses = ResolveAddresses(e, m.source, snapshot), target_addresses = ResolveAddresses(e, m.target, snapshot) }).ToArray(),
                 total_facts = c == null ? 0 : c.facts.Count, total_references = c == null ? 0 : c.references.Count,
+                static_dependencies = StaticDependencyState(e, c, snapshot, facts),
                 warnings = c == null ? new[] { "Content not indexed; hydrate this scope or live-read the target." } : c.warnings.ToArray() };
         }
         internal object Context(string query, int limit, int facts, string kind = "", string owner = "", string group = "")
@@ -350,7 +473,8 @@ namespace TiaPortalSourceBridge.Indexing
                 foreach (var target in c.references.Select(r => r.target).Distinct().Take(250))
                 {
                     var candidates = ResolveDefinitions(target).Where(n => n.id != e.id);
-                    if (e.kind.StartsWith("plc.")) candidates = candidates.Where(n => n.owner == e.owner);
+                    if (e.kind.StartsWith("plc.")) candidates = candidates.Where(n =>
+                        n.owner == e.owner && n.unit_name == e.unit_name && n.object_namespace == e.object_namespace);
                     foreach (var n in candidates.Where(n => !selected.Contains(n)))
                     {
                         related[n.id] = n; int prior; relevance.TryGetValue(n.id, out prior);

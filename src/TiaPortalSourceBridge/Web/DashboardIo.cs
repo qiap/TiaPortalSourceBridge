@@ -135,7 +135,7 @@ namespace TiaPortalSourceBridge.Web
             if (path == "/api/io/read" && request.HttpMethod == "POST") {
                 if (shutdownRequested) { SendJson(response, 503, new { error = "服务正在退出" }); return true; }
                 if (request.ContentLength64 < 0 || request.ContentLength64 > 16384) { SendJson(response, 413, new { error = "请求过大" }); return true; }
-                var map = _json.Deserialize<Dictionary<string, object>>(ReadBody(request));
+                var map = RequestJson().Deserialize<Dictionary<string, object>>(ReadBody(request));
                 string project = Text(map, "project_path"), plc = Text(map, "plc_name");
                 if (plc.Length == 0 || !File.Exists(project) || !actionTargets.Verify(project, plc, Text(map, "target_token"))) {
                     SendJson(response, 409, new { error = "请先选择有效工程与 PLC，等待识别完成后重新读取" }); return true;

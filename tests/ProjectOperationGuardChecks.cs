@@ -28,6 +28,24 @@ internal static class ProjectOperationGuardChecks
     }
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "bench") {
+            string sample = Path.Combine(Path.GetTempPath(), "tia-guard-benchmark-" + Guid.NewGuid().ToString("N"), "bench.ap17");
+            string dir = ProjectOperationGuard.StorageDirectory(sample);
+            try {
+                using (var write = ProjectOperationGuard.Enter(sample, "tia_save_project", "", true)) write.Complete(false);
+                string seed = Directory.GetFiles(dir, "*.json").Single();
+                string key = Path.GetFileNameWithoutExtension(seed), payload = File.ReadAllText(seed);
+                for (int i = 1; i < 256; i++) {
+                    string next = Guid.NewGuid().ToString("N");
+                    File.WriteAllText(Path.Combine(dir, next + ".json"), payload.Replace(key, next));
+                }
+                var timer = Stopwatch.StartNew();
+                for (int i = 0; i < 100; i++)
+                    using (var read = ProjectOperationGuard.Enter(sample, "tia_read_block", "", false)) read.Complete(false);
+                Console.WriteLine("100 read leases with 256 prior completed writes: " + timer.ElapsedMilliseconds + " ms");
+            } finally { Directory.Delete(dir, true); }
+            return 0;
+        }
         if (args.Length > 0 && args[0] == "hold") {
             using (var lease = ProjectOperationGuard.Enter(args[1], "tia_import_blocks_batch", args[2], true)) {
                 File.WriteAllText(Path.Combine(args[3], "ready"), "ready");
@@ -76,11 +94,25 @@ internal static class ProjectOperationGuardChecks
             Check(!ProjectOperationGuard.Inspect(project).Unresolved, "only exact stopped operation can be resolved");
             using (var lease = ProjectOperationGuard.Enter(project, "tia_save_project", Guid.NewGuid().ToString("N"), true)) lease.Complete(false);
             Check(!ProjectOperationGuard.Inspect(project).Busy, "explicit reconciled continuation can execute");
+            string sharedId = Guid.NewGuid().ToString("N");
+            var fields = new System.Collections.Generic.Dictionary<string,object> {{"bridge_operation_id",sharedId},{"xml","<a/>"}};
+            var reordered = new System.Collections.Generic.Dictionary<string,object> {{"xml","<a/>"},{"response_mode","compact"},{"bridge_operation_id",sharedId}};
+            string key = ProjectOperationGuard.RequestKey(fields);
+            Check(key == ProjectOperationGuard.RequestKey(reordered), "response verbosity and top-level field order do not alter write identity");
+            using (var lease=ProjectOperationGuard.Enter(project,"tia_import_block",sharedId,true,key))lease.Complete(false);
+            Reject(()=>ProjectOperationGuard.Enter(project,"tia_import_block",sharedId,true,key),"duplicate confirmed submission blocked");
+            fields["xml"]="<b/>";string second = ProjectOperationGuard.RequestKey(fields);
+            using(var lease=ProjectOperationGuard.Enter(project,"tia_import_block",sharedId,true,second)) {}
+            Check(ProjectOperationGuard.Inspect(project).Unresolved,"disposed exceptional mutation preserves uncertainty even when worker is alive");
+            ProjectOperationGuard.ResolveStopped(project,sharedId);
+            Check(!ProjectOperationGuard.Inspect(project).Unresolved,"checked unknown result can be reconciled after lease released");
             string broken = Path.Combine(ProjectOperationGuard.StorageDirectory(project), Guid.NewGuid().ToString("N") + ".json");
             File.WriteAllText(broken, "{}");
             Check(ProjectOperationGuard.Inspect(project).Unavailable, "malformed evidence is unavailable, not idle");
             Reject(() => ProjectOperationGuard.Enter(project, "tia_save_project", operation, true), "corrupt evidence blocks mutation");
             File.Delete(broken);
+            Check(ProjectOperationGuard.IsMutation("tia_simulation_download", new System.Collections.Generic.Dictionary<string, object>{{"confirm",true}}), "confirmed V21 download is a mutation when dry_run omitted");
+            Check(!ProjectOperationGuard.IsMutation("tia_simulation_download", new System.Collections.Generic.Dictionary<string, object>{{"dry_run",true}}), "explicit preview has no side effects");
             Check(ProjectOperationGuard.IsMutation("tia_compile_plc", new System.Collections.Generic.Dictionary<string, object>()), "compilation is guarded as a mutation");
             Check(ProjectOperationGuard.IsMutation("tia_import_block", new System.Collections.Generic.Dictionary<string, object> { { "dry_run", true } }), "unsupported dry_run cannot bypass mutation guard");
             Console.WriteLine("PASS: " + checks + " project operation guard checks; no TIA or PLC connection.");

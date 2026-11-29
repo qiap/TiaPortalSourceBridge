@@ -25,7 +25,7 @@ namespace TiaPortalSourceBridge.Web
                 if(!new[]{"list","capture","compare","object","document","graph-list","graph"}.Contains(action)){SendJson(response,404,new{error="源码审查接口不存在"});return true;}
                 Dictionary<string,object> map;
                 if(read)map=new Dictionary<string,object>{{"project_path",GetQueryParam(request,"project_path")},{"plc_name",GetQueryParam(request,"plc_name")},{"target_token",GetQueryParam(request,"target_token")},{"id",GetQueryParam(request,"id")}};
-                else {if(request.ContentLength64<0||request.ContentLength64>65536)throw new ArgumentException("审查请求过大。");map=_json.Deserialize<Dictionary<string,object>>(ReadBody(request));}
+                else {if(request.ContentLength64<0||request.ContentLength64>65536)throw new ArgumentException("审查请求过大。");map=RequestJson().Deserialize<Dictionary<string,object>>(ReadBody(request));}
                 if(map==null)throw new ArgumentException("缺少审查参数。");
                 string project=Text(map,"project_path"),plc=Text(map,"plc_name"),root=Path.GetDirectoryName(_configPath);
                 if(!File.Exists(project)||string.IsNullOrWhiteSpace(plc)||!actionTargets.Verify(project,plc,Text(map,"target_token")))throw new InvalidOperationException("工程或 PLC 目标已失效，请刷新看板。");
@@ -53,7 +53,7 @@ namespace TiaPortalSourceBridge.Web
                         if(diff.error!=null)throw new InvalidOperationException(diff.error);result=diff;
                     }
                 }
-                if(Encoding.UTF8.GetByteCount(_json.Serialize(result))>32*1024*1024)throw new InvalidOperationException("审查结果超过 32 MiB，请缩小范围。");
+                if(Encoding.UTF8.GetByteCount(RequestJson().Serialize(result))>32*1024*1024)throw new InvalidOperationException("审查结果超过 32 MiB，请缩小范围。");
                 SendJson(response,200,result);
             } catch(Exception ex){SendJson(response,409,new{error=ex.Message});}
             finally{if(acquired)lock(sourceReviewGate)sourceReviewBusy=false;}

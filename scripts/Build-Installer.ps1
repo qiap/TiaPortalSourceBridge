@@ -1,6 +1,7 @@
 ﻿param(
     [string]$CompilerPath,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
+    [switch]$PortableOnly,
     [switch]$KeepStaging
 )
 $ErrorActionPreference = 'Stop'
@@ -16,7 +17,7 @@ if (-not $CompilerPath) {
     )
     $CompilerPath = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
-if (-not $CompilerPath -or -not (Test-Path -LiteralPath $CompilerPath)) {
+if (-not $PortableOnly -and (-not $CompilerPath -or -not (Test-Path -LiteralPath $CompilerPath))) {
     throw 'Install Inno Setup 6 (https://jrsoftware.org/isdl.php), or supply -CompilerPath.'
 }
 $stage = Join-Path $root ('.work\installer-' + [Guid]::NewGuid().ToString('N'))
@@ -52,6 +53,7 @@ foreach ($name in @('web','app.ico','app.png','LaunchWeb.vbs','CreateShortcuts.v
 Get-ChildItem -LiteralPath $root -Filter '*.md' -File | Copy-Item -Destination $payload
 $payloadDocs = Join-Path $payload 'docs'
 New-Item -ItemType Directory -Force $payloadDocs | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'docs\Stability-4.16.0.md') -Destination $payloadDocs
 Copy-Item -LiteralPath (Join-Path $root 'docs\HMI-Page-Editor.md') -Destination $payloadDocs
 Copy-Item -LiteralPath (Join-Path $root "docs\Release-$Version.md") -Destination $payloadDocs
 Copy-Item -LiteralPath (Join-Path $root 'installer\INSTALL.txt') -Destination $payload
@@ -64,6 +66,7 @@ Copy-Item -LiteralPath (Join-Path $root '虚拟机SSH诊断.bat') -Destination $
 Copy-Item -LiteralPath (Join-Path $root '虚拟机安装宿主机公钥.bat') -Destination $payload
 $payloadScripts = Join-Path $payload 'scripts'
 New-Item -ItemType Directory -Force $payloadScripts | Out-Null
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LocalMcpHost.ps1') -Destination $payloadScripts
 foreach ($vmScript in @('Start-VmDashboard.ps1', 'Connect-VmDashboard.ps1', 'VmAutoConnect.ps1', 'Install-VmHostKey.ps1', 'Test-VmSshSetup.ps1')) {
     Copy-Item -LiteralPath (Join-Path $root ('scripts\' + $vmScript)) -Destination $payloadScripts
 }
@@ -108,12 +111,28 @@ foreach ($relativeLogPath in @('logs', 'engines\v21\logs')) {
         Remove-Item -LiteralPath $resolvedLogs -Recurse -Force
     }
 }
-& $CompilerPath "/DPayloadDir=$payload" "/DOutputDir=$output" "/DAppVersion=$Version" (Join-Path $root 'installer\Setup.iss')
-if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
-$exe = Join-Path $output "TiaPortalSourceBridge-$Version-Setup.exe"
-$hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
-[IO.File]::WriteAllText(($exe + '.sha256'), "$hash  $([IO.Path]::GetFileName($exe))`r`n", $utf8)
-$zip = Join-Path $output "TiaPortalSourceBridge-$Version-Portable.zip"
+$thirdParty = Join-Path $payload 'third-party'
+New-Item -ItemType Directory -Force $thirdParty | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'online-helper') -Destination (Join-Path $thirdParty 'S7OnlineWorker') -Recurse
+$mutable = @('config.json','mcp-config.json','mcp-config-v21.json')
+$lines = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
+    $_.Name -notin $mutable -and $_.Extension -in @('.exe','.dll','.xml','.js','.json','.css','.html','.ps1','.bat','.vbs','.cmd')
+} | Sort-Object FullName | ForEach-Object {
+    $relative = $_.FullName.Substring($payloadPath.Length).Replace('\','/')
+    (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + '  ' + $relative
+})
+[IO.File]::WriteAllLines((Join-Path $payload 'runtime-components.sha256'),[string[]]$lines,$utf8)
+$exe=$null
+$hash=$null
+if (-not $PortableOnly) {
+    & $CompilerPath "/DPayloadDir=$payload" "/DOutputDir=$output" "/DAppVersion=$Version" (Join-Path $root 'installer\Setup.iss')
+    if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+    $exe = Join-Path $output "TiaPortalSourceBridge-$Version-Setup.exe"
+    $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    [IO.File]::WriteAllText(($exe + '.sha256'), "$hash  $([IO.Path]::GetFileName($exe))`r`n", $utf8)
+}
+$zipName = "TiaPortalSourceBridge-$Version-Portable.zip"
+$zip = Join-Path $stage $zipName
 Compress-Archive -LiteralPath $payload -DestinationPath $zip -CompressionLevel Optimal -Force
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -132,7 +151,19 @@ try {
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tests\Test-PortableShortcut.ps1') -Zip $zip
 if ($LASTEXITCODE -ne 0) { throw 'Portable shortcut launch test failed' }
 $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-[IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS.txt'), "$hash  $([IO.Path]::GetFileName($exe))`r`n$zipHash  $([IO.Path]::GetFileName($zip))`r`n", $utf8)
+$publishedZip = Join-Path $output $zipName
+if (Test-Path -LiteralPath $publishedZip) {
+    [IO.File]::Replace($zip,$publishedZip,(Join-Path $stage 'previous-portable.zip'))
+} else { [IO.File]::Move($zip,$publishedZip) }
+$zip=$publishedZip
+[IO.File]::WriteAllText(($zip+'.sha256'),"$zipHash  $zipName",$utf8)
+$sums = @("$zipHash  $zipName")
+$setupInOutput = Join-Path $output "TiaPortalSourceBridge-$Version-Setup.exe"
+if (Test-Path -LiteralPath $setupInOutput -PathType Leaf) {
+    $setupHash = (Get-FileHash -LiteralPath $setupInOutput -Algorithm SHA256).Hash
+    $sums += "$setupHash  $([IO.Path]::GetFileName($setupInOutput))"
+}
+[IO.File]::WriteAllLines((Join-Path $output 'SHA256SUMS.txt'),[string[]]$sums,$utf8)
 # Keep failed builds for diagnosis; successful packages no longer retain another full payload by default.
 if (-not $KeepStaging) { & (Join-Path $PSScriptRoot 'Clear-InstallerStage.ps1') -Stage $stage }
 [pscustomobject]@{installer=$exe;sha256=$hash;portable=$zip;portable_sha256=$zipHash;payload=$(if ($KeepStaging) { $payload } else { $null })} | ConvertTo-Json

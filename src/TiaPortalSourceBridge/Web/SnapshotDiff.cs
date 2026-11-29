@@ -73,6 +73,7 @@ namespace TiaPortalSourceBridge.Web
             Confined(root, relative + ".meta.json");
             var meta = Metadata(path);
             if (!Target(meta, project, plc)) throw new IOException("备份所属工程或 PLC 与当前选择不一致。");
+            if (!String.IsNullOrEmpty(meta.UnitName)) throw new IOException("该备份属于软件单元 " + meta.UnitName + "，当前对比仅支持默认 PLC 范围。");
             string oldText = ReadBounded(path, 8 * 1024 * 1024);
             if (!string.Equals(IndexJson.Hash(oldText), meta.Sha256, StringComparison.OrdinalIgnoreCase)) throw new IOException("备份 XML 与指纹不一致。");
             string kind = meta.Kind == "Block" ? "plc.block" : meta.Kind == "Type" ? "plc.type" : meta.Kind == "TagTable" ? "plc.tags" : "";

@@ -6,6 +6,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace TiaPortalSourceBridge.Online
@@ -17,6 +19,7 @@ namespace TiaPortalSourceBridge.Online
         private readonly Process worker;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private readonly int timeout;
+        private int closed;
         public S7OnlineTransport(string executable, string ip, int rack, int slot, int timeoutMs)
         {
             timeout = timeoutMs;
@@ -24,16 +27,23 @@ namespace TiaPortalSourceBridge.Online
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false) };
             worker = Process.Start(info);
-            worker.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) Console.Error.WriteLine("S7ONLINE: " + e.Data); };
-            worker.BeginErrorReadLine();
-            try { Request(new { op = "connect", ip = ip, rack = rack, slot = slot }); }
+            try
+            {
+                worker.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) Console.Error.WriteLine("S7ONLINE: " + e.Data); };
+                worker.BeginErrorReadLine();
+                Request(new { op = "connect", ip = ip, rack = rack, slot = slot });
+            }
             catch { Dispose(); throw; }
         }
         private object Request(object request)
         {
             worker.StandardInput.WriteLine(json.Serialize(request)); worker.StandardInput.Flush();
             var read = worker.StandardOutput.ReadLineAsync();
-            if (!read.Wait(timeout)) { Dispose(); throw new TimeoutException("S7ONLINE worker timed out; connection closed."); }
+            if (!read.Wait(timeout))
+            {
+                read.ContinueWith(t => { var observed = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                throw new TimeoutException("S7ONLINE worker timed out; connection closed. Reconnect to check the result.");
+            }
             if (read.Result == null) throw new IOException("S7ONLINE worker exited.");
             var result = json.Deserialize<Dictionary<string, object>>(read.Result);
             if (!(bool)result["ok"]) throw new IOException(Convert.ToString(result["error"]));
@@ -42,8 +52,18 @@ namespace TiaPortalSourceBridge.Online
         public byte[] Exchange(byte[] pdu) { return Convert.FromBase64String(Convert.ToString(Request(new { op = "exchange", pdu = Convert.ToBase64String(pdu) }))); }
         public void Dispose()
         {
-            try { if (!worker.HasExited) { worker.StandardInput.Close(); if (!worker.WaitForExit(2000)) worker.Kill(); } } catch { }
-            worker.Dispose();
+            if (Interlocked.Exchange(ref closed, 1) != 0) return;
+            try
+            {
+                try { worker.StandardInput.Close(); } catch (IOException) { }
+                if (!worker.WaitForExit(2000))
+                {
+                    worker.Kill();
+                    worker.WaitForExit(2000);
+                }
+            }
+            catch (InvalidOperationException) { /* worker already exited */ }
+            finally { worker.Dispose(); }
         }
     }
 
@@ -51,8 +71,12 @@ namespace TiaPortalSourceBridge.Online
     {
         private readonly TcpClient client;
         private readonly NetworkStream stream;
+        private readonly int timeout;
+        private int readTimeout;
         public S7TcpTransport(string ip, int port, int rack, int slot, int timeoutMs)
         {
+            timeout = readTimeout = timeoutMs;
+            int started = Environment.TickCount;
             client = new TcpClient();
             try
             {
@@ -62,26 +86,35 @@ namespace TiaPortalSourceBridge.Online
                 stream = client.GetStream();
                 byte[] request = { 3,0,0,22,17,0xE0,0,0,0,1,0,0xC1,2,1,0,0xC2,2,1,(byte)(rack*32+slot),0xC0,1,10 };
                 stream.Write(request, 0, request.Length);
-                byte[] confirm = ReceiveTpkt();
+                byte[] confirm = ReceiveTpkt(started);
                 if (confirm.Length < 7 || confirm[1] != 0xD0) throw new IOException("Invalid COTP connection confirmation.");
             }
             catch { client.Close(); throw; }
         }
-        private byte[] ReadExact(int count)
+        private byte[] ReadExact(int count, int started)
         {
             byte[] bytes = new byte[count]; int offset = 0;
-            while (offset < count) { int n = stream.Read(bytes, offset, count-offset); if (n == 0) throw new EndOfStreamException("S7 peer disconnected."); offset += n; }
+            while (offset < count)
+            {
+                int remaining = timeout - unchecked(Environment.TickCount - started);
+                if (remaining <= 0) throw new TimeoutException("S7 TCP response deadline expired.");
+                if (readTimeout != remaining) stream.ReadTimeout = readTimeout = remaining;
+                int n = stream.Read(bytes, offset, count-offset);
+                if (n == 0) throw new EndOfStreamException("S7 peer disconnected.");
+                offset += n;
+            }
             return bytes;
         }
-        private byte[] ReceiveTpkt()
+        private byte[] ReceiveTpkt(int started)
         {
-            byte[] header = ReadExact(4);
+            byte[] header = ReadExact(4, started);
             int length = (header[2] << 8) | header[3];
             if (header[0] != 3 || header[1] != 0 || length < 7 || length > 65535) throw new IOException("Invalid TPKT header.");
-            return ReadExact(length-4);
+            return ReadExact(length-4, started);
         }
         public byte[] Exchange(byte[] pdu)
         {
+            int started = Environment.TickCount;
             int length = pdu.Length+7;
             byte[] packet = new byte[length]; packet[0]=3; packet[2]=(byte)(length>>8); packet[3]=(byte)length;
             packet[4]=2; packet[5]=0xF0; packet[6]=0x80; Buffer.BlockCopy(pdu,0,packet,7,pdu.Length);
@@ -90,7 +123,7 @@ namespace TiaPortalSourceBridge.Online
             {
                 for (int i=0;i<64;i++)
                 {
-                    byte[] fragment = ReceiveTpkt();
+                    byte[] fragment = ReceiveTpkt(started);
                     if (fragment.Length<3 || fragment[1]!=0xF0 || fragment[0]<2 || fragment[0]+1>fragment.Length) throw new IOException("Invalid COTP data packet.");
                     int start=fragment[0]+1; result.Write(fragment,start,fragment.Length-start);
                     if (result.Length>65535) throw new IOException("Oversized S7 response.");
@@ -147,7 +180,11 @@ namespace TiaPortalSourceBridge.Online
 
     internal sealed class S7Connection : IDisposable
     {
-        private readonly IPduTransport transport; private ushort sequence;
+        private readonly IPduTransport transport;
+        private readonly object gate = new object();
+        private ushort sequence;
+        private bool closed;
+        public bool IsOpen { get { lock (gate) return !closed; } }
         public S7Connection(IPduTransport transport)
         {
             this.transport=transport;
@@ -156,19 +193,32 @@ namespace TiaPortalSourceBridge.Online
                 byte[] response=Job(new byte[]{0xF0,0,0,1,0,1,1,0xE0},new byte[0]);
                 if(response.Length<20 || response[12]!=0xF0 || Get16(response,18)<240)throw new IOException("Invalid S7 PDU negotiation.");
             }
-            catch {transport.Dispose();throw;}
+            catch {Dispose();throw;}
         }
         internal static int Get16(byte[] bytes,int offset) {return (bytes[offset]<<8)|bytes[offset+1];}
         private byte[] Job(byte[] parameter,byte[] data)
         {
-            byte[] request=new byte[10+parameter.Length+data.Length]; ushort reference=++sequence;
-            request[0]=0x32;request[1]=1;request[4]=(byte)(reference>>8);request[5]=(byte)reference;
-            request[6]=(byte)(parameter.Length>>8);request[7]=(byte)parameter.Length;request[8]=(byte)(data.Length>>8);request[9]=(byte)data.Length;
-            Buffer.BlockCopy(parameter,0,request,10,parameter.Length);Buffer.BlockCopy(data,0,request,10+parameter.Length,data.Length);
-            byte[] result=transport.Exchange(request);
-            if(result.Length<12 || result[0]!=0x32 || result[1]!=3 || Get16(result,4)!=reference || result.Length!=12+Get16(result,6)+Get16(result,8))throw new IOException("Invalid or mismatched S7 response.");
-            if(result[10]!=0 || result[11]!=0)throw new IOException("PLC rejected request: 0x"+result[10].ToString("X2")+result[11].ToString("X2")+". Check CPU access rights / PUT-GET permission.");
-            return result;
+            lock (gate)
+            {
+                if (closed) throw new IOException("S7 session closed. Reconnect before issuing another request.");
+                byte[] request=new byte[10+parameter.Length+data.Length]; ushort reference=++sequence;
+                request[0]=0x32;request[1]=1;request[4]=(byte)(reference>>8);request[5]=(byte)reference;
+                request[6]=(byte)(parameter.Length>>8);request[7]=(byte)parameter.Length;request[8]=(byte)(data.Length>>8);request[9]=(byte)data.Length;
+                Buffer.BlockCopy(parameter,0,request,10,parameter.Length);Buffer.BlockCopy(data,0,request,10+parameter.Length,data.Length);
+                byte[] result;
+                try
+                {
+                    result=transport.Exchange(request);
+                    if(result==null || result.Length<12 || result[0]!=0x32 || result[1]!=3 || Get16(result,4)!=reference || result.Length!=12+Get16(result,6)+Get16(result,8))throw new IOException("Invalid or mismatched S7 response.");
+                }
+                catch
+                {
+                    Dispose();
+                    throw;
+                }
+                if(result[10]!=0 || result[11]!=0)throw new IOException("PLC rejected request: 0x"+result[10].ToString("X2")+result[11].ToString("X2")+". Check CPU access rights / PUT-GET permission.");
+                return result;
+            }
         }
         private static byte[] Variable(byte function,int db,int offset,int length,int bit)
         {
@@ -191,6 +241,14 @@ namespace TiaPortalSourceBridge.Online
             byte[] response=Job(Variable(5,address.Db,address.Offset,1,address.Bit),new byte[]{0,3,0,1,(byte)(value?1:0)});
             if(Get16(response,6)!=2||response[12]!=5||response[13]!=1||Get16(response,8)!=1||response[14]!=0xFF)throw new IOException("WriteVar rejected by CPU.");
         }
-        public void Dispose(){transport.Dispose();}
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                if (closed) return;
+                closed = true;
+                transport.Dispose();
+            }
+        }
     }
 }

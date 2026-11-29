@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace TiaPortalSourceBridge.Openness
@@ -55,6 +55,5 @@ namespace TiaPortalSourceBridge.Openness
     {
         public ManifestEntry Entry { get; set; }
         public string FirstError { get; set; }
-        public string RetryError { get; set; }
     }
 }

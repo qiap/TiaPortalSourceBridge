@@ -179,7 +179,7 @@ namespace TiaPortalSourceBridge.Openness
             if (action == null) throw new ArgumentNullException("action");
             if (_inTransaction || _portal == null || _project == null)
             {
-                if (strict) throw new InvalidOperationException("HMI 写入要求独立有效事务；尚未开始写入。");
+                if (strict) throw new InvalidOperationException("工程写入要求独立有效事务；尚未开始写入。");
                 return action().Item1;
             }
 
@@ -214,16 +214,17 @@ namespace TiaPortalSourceBridge.Openness
                     }
                 }
 
-                if (strict && transaction == null) throw new InvalidOperationException("无法建立 HMI 事务；尚未开始写入。");
+                if (strict && transaction == null) throw new InvalidOperationException("无法建立工程事务；尚未开始写入。");
                 Tuple<T, bool> outcome = action();
 
                 if (transaction != null && outcome.Item2)
                 {
                     object canCommit = Api.Get(transaction, "CanCommit", false);
-                    if (strict && (canCommit == null || !Convert.ToBoolean(canCommit))) throw new InvalidOperationException("HMI 事务不能确认提交，结果未知，需回读核验。");
+                    if (strict && (canCommit == null || !Convert.ToBoolean(canCommit))) throw new System.IO.IOException("工程事务不能确认提交，结果未知，需回读核验。");
                     if (canCommit == null || Convert.ToBoolean(canCommit))
                     {
-                        Api.Invoke(transaction, "CommitOnDispose");
+                        try { Api.Invoke(transaction, "CommitOnDispose"); }
+                        catch (Exception ex) { throw new System.IO.IOException("事务提交结果未知，需回读核验。", ex); }
                         OperationMetrics.Count("v21_transactions_committed");
                     }
                 }
@@ -248,7 +249,7 @@ namespace TiaPortalSourceBridge.Openness
                     try { exclusiveAccess.Dispose(); }
                     catch { }
                 }
-                if (strict && disposeError != null) throw new InvalidOperationException("HMI 事务结束失败，提交/回滚结果未知。", disposeError);
+                if (strict && disposeError != null) throw new System.IO.IOException("工程事务结束失败，提交/回滚结果未知。", disposeError);
             }
         }
 
@@ -452,7 +453,7 @@ namespace TiaPortalSourceBridge.Openness
             try
             {
                 FileInfo path = Api.Get(_project, "Path", false) as FileInfo;
-                return path != null && !string.IsNullOrWhiteSpace(path.FullName);
+                return path != null && PathsEqual(path.FullName, _config.ProjectPath);
             }
             catch
             {

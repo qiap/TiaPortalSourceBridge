@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using TiaPortalSourceBridge.Configuration;
@@ -40,10 +40,13 @@ namespace TiaPortalSourceBridge
             }
 
             string command = args[0].Trim().ToLowerInvariant();
+            if (!RuntimeIntegrity.CheckStartup(command)) return 2;
             string configPath = GetConfigPath(args);
 
-            if (command == "mcp-project-worker")
+            if (command == "mcp-project-worker") {
+                WorkerParentLifetime.Start();
                 return new McpServer(configPath, true).Run();
+            }
 
             if (command == "online-host") return PipeTransport.Host(configPath, "", true);
             if (command == "online-client") return PipeTransport.Client(true);
@@ -103,7 +106,7 @@ namespace TiaPortalSourceBridge
                 Console.WriteLine("项目: " + config.ProjectPath);
                 Console.WriteLine("源码目录: " + config.SourceDirectory);
 
-                using (OpennessSession session = OpennessSession.Open(config))
+                return CliEngineering.Run(command,args,config,projectOverride,GetOption(args,"--operation-id"),session =>
                 {
                     if (command == "save-project")
                     {
@@ -122,7 +125,7 @@ namespace TiaPortalSourceBridge
                             if (result.FailureCount != 0)
                             {
                                 foreach (ImportFailure failure in result.Failures)
-                                    Console.Error.WriteLine(failure.Entry.Name + ": " + failure.RetryError);
+                                    Console.Error.WriteLine(failure.Entry.Name + ": " + failure.FirstError);
                                 continue;
                             }
                             CompileSummary summary = session.CompileHmi(hmi);
@@ -271,40 +274,60 @@ namespace TiaPortalSourceBridge
                     {
                         bool saveAfterImport = config.SaveProjectAfterImport;
                         config.SaveProjectAfterImport = false;
-                        ImportResult result = session.RunInTransaction("CLI Import PLC/HMI", true, delegate
+                        var changedHmis = new System.Collections.Generic.List<HmiContext>();
+                        var readbacks = new System.Collections.Generic.List<Action>();
+                        bool changedPlc = false;
+                        ImportResult result = session.RunInTransactionConditional<ImportResult>("CLI Import PLC/HMI", true, delegate
                         {
-                            ImportResult plcRes = new PlcImporter(config, session).Import(plc);
+                            ImportResult plcRes = new PlcImporter(config, session).Import(plc, readbacks.Add);
+                            changedPlc = plcRes.SuccessCount > 0;
                             foreach (HmiContext hmi in session.GetHmis())
                             {
                                 Console.WriteLine("导入 HMI: " + hmi.DisplayName);
-                                ImportResult hmiResult = new HmiImporter(config, session.Api).Import(hmi);
+                                ImportResult hmiResult = new HmiImporter(config, session.Api).Import(hmi, readbacks.Add);
                                 plcRes.SuccessCount += hmiResult.SuccessCount;
                                 plcRes.FailureCount += hmiResult.FailureCount;
                                 plcRes.Failures.AddRange(hmiResult.Failures);
+                                if (hmiResult.SuccessCount > 0) changedHmis.Add(hmi);
                             }
-                            return plcRes;
-                        });
-                        if (result.FailureCount == 0 && saveAfterImport)
+                            return Tuple.Create(plcRes, plcRes.FailureCount == 0);
+                        }, true);
+                        int compileErrors = 0;
+                        if (result.FailureCount == 0) {
+                            if (changedPlc) {
+                                var compiled = session.CompilePlc(plc);
+                                compileErrors += compiled.ErrorCount;
+                                Console.WriteLine("PLC 编译：" + compiled.ErrorCount + " 个错误；详情 " + WriteCompileLog(configPath, compiled));
+                            }
+                            foreach (var changed in changedHmis) {
+                                var compiled = session.CompileHmi(changed);
+                                compileErrors += compiled.ErrorCount;
+                                Console.WriteLine("HMI 编译 " + changed.DisplayName + "：" + compiled.ErrorCount + " 个错误；详情 " + WriteCompileLog(configPath, compiled));
+                            }
+                        }
+                        if (result.FailureCount == 0 && compileErrors == 0)
+                            foreach (var verify in readbacks) verify();
+                        if (result.FailureCount == 0 && compileErrors == 0 && saveAfterImport)
                         {
                             session.SaveProject();
                             Console.WriteLine("PLC/HMI 全部导入成功，TIA Portal V21 项目已保存。");
                         }
-                        else if (result.FailureCount > 0 && saveAfterImport)
+                        else if ((result.FailureCount > 0 || compileErrors > 0) && saveAfterImport)
                         {
-                            Console.WriteLine("存在导入失败项，未保存项目；请在 TIA Portal V21 中检查后手动保存或关闭项目放弃更改。");
+                            Console.WriteLine("存在导入或编译错误，未保存项目；请在 TIA Portal V21 中检查后手动保存或关闭项目放弃更改。");
                         }
                         Console.WriteLine("PLC/HMI 导入完成: " + result.SuccessCount + " 个对象，失败 " + result.FailureCount + " 个。");
                         if (!string.IsNullOrWhiteSpace(result.ErrorLogPath))
                         {
                             Console.WriteLine("失败详情: " + result.ErrorLogPath);
                         }
-                        return result.FailureCount == 0 ? 0 : 1;
+                        return result.FailureCount == 0 && compileErrors == 0 ? 0 : 1;
                     }
 
                     Console.Error.WriteLine("未知命令: " + command);
                     PrintUsage();
                     return 2;
-                }
+                });
             }
             catch (OperationCanceledException ex)
             {
@@ -399,6 +422,8 @@ namespace TiaPortalSourceBridge
             Console.WriteLine("TIA Portal Source Bridge V21 Edition (v" + ProductVersion.Release + ")");
             Console.WriteLine();
             Console.WriteLine("用法:");
+            Console.WriteLine("  TiaPortalSourceBridge.exe project-activity --project <工程>    查看执行中与未决操作编号");
+            Console.WriteLine("  TiaPortalSourceBridge.exe resolve-operation --project <工程> --operation-id <编号> --confirm    人工核对工程后登记未决结果已处理");
             Console.WriteLine("  TiaPortalSourceBridge.exe interactive [--project <Project.ap21>] [--config <config.json>]");
             Console.WriteLine("  TiaPortalSourceBridge.exe export [--project <Project.ap21>] [--plc <PLC名>] [--config <config.json>]");
             Console.WriteLine("  TiaPortalSourceBridge.exe export-plc [--project <Project.ap21>] [--plc <PLC名>] [--config <config.json>]");

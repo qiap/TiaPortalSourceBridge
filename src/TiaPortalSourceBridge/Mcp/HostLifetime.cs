@@ -65,7 +65,9 @@ namespace TiaPortalSourceBridge.Mcp
             if (!int.TryParse(raw, out pid) || pid <= 0) return;
             if (Interlocked.Exchange(ref watchStarted, 1) == 1) return;
 
-            Thread watchdog = new Thread(delegate() { Watch(pid); })
+            long ticks;
+            long.TryParse(Environment.GetEnvironmentVariable("TIA_BRIDGE_PARENT_START_TICKS"),out ticks);
+            Thread watchdog = new Thread(delegate() { Watch(pid,ticks); })
             {
                 IsBackground = true,
                 Name = "ParentWatchdog"
@@ -73,12 +75,12 @@ namespace TiaPortalSourceBridge.Mcp
             watchdog.Start();
         }
 
-        private static void Watch(int parentPid)
+        private static void Watch(int parentPid,long ticks)
         {
             while (true)
             {
                 Thread.Sleep(1500);
-                if (IsAlive(parentPid)) continue;
+                if (IsAlive(parentPid,ticks)) continue;
 
                 // Reject new work, but finish an existing operation without a forced deadline.
                 lock (admission) stopRequested = true;
@@ -96,13 +98,13 @@ namespace TiaPortalSourceBridge.Mcp
             }
         }
 
-        private static bool IsAlive(int pid)
+        private static bool IsAlive(int pid,long ticks)
         {
             try
             {
                 using (Process p = Process.GetProcessById(pid))
                 {
-                    return !p.HasExited;
+                    return !p.HasExited && (ticks==0 || p.StartTime.ToUniversalTime().Ticks==ticks);
                 }
             }
             catch (ArgumentException)

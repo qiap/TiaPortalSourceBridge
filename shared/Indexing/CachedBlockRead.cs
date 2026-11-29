@@ -12,7 +12,12 @@ namespace TiaPortalSourceBridge.Indexing
         {
             using(var reader=System.Xml.XmlReader.Create(new StringReader(source),new System.Xml.XmlReaderSettings { DtdProcessing=System.Xml.DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=8*1024*1024 }))
                 while(reader.Read())if(reader.Depth>80)throw new IOException("缓存 XML 深度超限。");
-            var parsed=ContentIndexer.Parse(source);
+            CheckSourceIdentity(source, entry);
+        }
+        private void CheckSourceIdentity(string source, IndexEntry entry)
+        {
+            System.Xml.XmlDocument document;
+            var parsed=ContentIndexer.Identity(source,out document);
             if(!string.Equals(parsed.hash,entry.content_hash,StringComparison.OrdinalIgnoreCase)
                 || parsed.object_name!=entry.name || !string.Equals(parsed.source_version,version,StringComparison.OrdinalIgnoreCase))
                 throw new IOException("缓存源码指纹或对象身份不一致："+entry.name);
@@ -31,6 +36,7 @@ namespace TiaPortalSourceBridge.Indexing
                 var row = new Dictionary<string,object> { {"name",name},{"ok",false},{"source_kind","index_cache"},
                     {"project_path",currentProjectPath},{"plc_name",owner},{"unit_name",unit},{"catalog_utc",catalog.built_utc},
                     {"freshness","unverified_against_live"},{"write_baseline",false} };
+                row["path_binding"] = string.IsNullOrEmpty(catalog.project_path_hash) ? "legacy_unverified" : "matched";
                 var matches = candidates.Where(e => string.Equals(e.name,name,StringComparison.OrdinalIgnoreCase)).ToArray();
                 if(matches.Length!=1) { row["code"]=matches.Length==0?"NOT_INDEXED":"AMBIGUOUS_OBJECT";row["error"]="缓存中没有唯一匹配；不表示工程对象已删除。";result.Add(row);continue; }
                 var entry=matches[0];string state=State(entry,snapshot);

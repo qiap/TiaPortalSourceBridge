@@ -4,6 +4,9 @@ using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Threading;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using TiaPortalSourceBridge.Web;
 using TiaPortalSourceBridge.Mcp;
 
@@ -14,14 +17,135 @@ internal static class DashboardMcpControlChecks
     static void Denied(Action action,string why){try{action();}catch(InvalidOperationException){count++;return;}throw new Exception(why);}
     public static int Main(string[] args)
     {
+        if(args.Length>1 && args[0]=="orphan-parent") {
+            var init=new ProcessStartInfo(typeof(DashboardMcpControlChecks).Assembly.Location,"orphan-child \""+args[1]+"\" "+args[2]) { UseShellExecute=false,CreateNoWindow=true };
+            WorkerParentLifetime.Configure(init,true);
+            using(var child=Process.Start(init)) File.WriteAllText(Path.Combine(args[1],"pid"),child.Id.ToString());
+            if (!SpinWait.SpinUntil(()=>File.Exists(Path.Combine(args[1],"ready")),5000)) return 7;
+            return 0;
+        }
+        if(args.Length>1 && args[0]=="orphan-child") {
+            WorkerParentLifetime.Start();
+            WorkerParentLifetime.Enter(args[2]=="write");
+            File.WriteAllText(Path.Combine(args[1],"ready"),"entered");
+            while(!File.Exists(Path.Combine(args[1],"finish")))Thread.Sleep(20);
+            File.WriteAllText(Path.Combine(args[1],"done"),"done");
+            WorkerParentLifetime.Leave();return 0;
+        }
+        if(args.Length>1 && args[0]=="mcp-project-worker") {
+            var json=new JavaScriptSerializer();
+            var request=(Dictionary<string,object>)json.DeserializeObject(Console.ReadLine());
+            var arguments=(Dictionary<string,object>)request["params"];
+            var data=(Dictionary<string,object>)arguments["arguments"];
+            File.WriteAllText((string)data["ready"],"active");
+            while(!File.Exists((string)data["finish"]))Thread.Sleep(20);
+            File.WriteAllText((string)data["done"],"completed");
+            return 0;
+        }
         if(args.Length>1) return PipeTransport.HostOn(args[1],args[0],null,false);
         try { Test(args[0]);Console.WriteLine("PASS: "+count+" MCP control checks, isolated host and pipe.");return 0; }
         catch(Exception ex){Console.Error.WriteLine(ex.Message);return 1;}
     }
+    private sealed class TestClient : IDisposable
+    {
+        private readonly NamedPipeClientStream pipe;
+        private readonly StreamWriter write;
+        private readonly StreamReader read;
+        internal TestClient(string name) {
+            pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);pipe.Connect(3000);
+            read=new StreamReader(pipe,new UTF8Encoding(false),false,4096,true);
+            write=new StreamWriter(pipe,new UTF8Encoding(false),4096,true){AutoFlush=true};
+        }
+        internal void Request(int id,string method,string name="") {
+            write.WriteLine(new JavaScriptSerializer().Serialize(new {jsonrpc="2.0",method=method,id=id,@params=new{name=name}}));
+        }
+        internal void Cancel(int id) {
+            write.WriteLine(new JavaScriptSerializer().Serialize(new {jsonrpc="2.0",method="notifications/cancelled",@params=new{requestId=id}}));
+        }
+        internal string Response() { var task=read.ReadLineAsync();if(!task.Wait(5000))throw new TimeoutException("fixture response");return task.Result; }
+        public void Dispose(){pipe.Dispose();}
+    }
+
+    static void TestQueue()
+    {
+        string name="TiaBridgeQueue-"+Guid.NewGuid().ToString("N");
+        var called=new List<int>();var entered=new ManualResetEventSlim();var finish=new ManualResetEventSlim();
+        var queue=new HostRequestQueue(name,request=>{
+            int id=(int)request["id"];lock(called)called.Add(id);
+            if(id==1){entered.Set();finish.Wait(10000);}return "run:"+id;
+        }, request=>Equals(request["method"],"snapshot"),request=>"snapshot:"+request["id"],500);
+        var host=new Thread(queue.Run){IsBackground=true};host.Start();
+        try {
+            using(var blocked=new TestClient(name))
+            using(var other=new TestClient(name))
+            using(var cache=new TestClient(name)) {
+                blocked.Request(1,"tools/call");Check(entered.Wait(5000),"engineering dispatch started");
+                other.Request(2,"tools/call");other.Cancel(2);
+                Check(other.Response().Contains("-32800"),"queued cancellation acknowledges without dispatch");
+                cache.Request(3,"snapshot");Check(cache.Response()=="snapshot:3","snapshot read completes while engineering is blocked");
+                other.Request(4,"tools/call");Check(other.Response().Contains("排队超时"),"queued work expires before engineering call finishes");
+                using(var abandoned=new TestClient(name)){abandoned.Request(5,"tools/call");}
+                Thread.Sleep(80);
+                using(var background=new TestClient(name)){
+                    background.Request(6,"tools/call","tia_build_project_index");other.Request(7,"tools/call","tia_read_block");
+                    Thread.Sleep(60);finish.Set();
+                    Check(blocked.Response()=="run:1" && other.Response()=="run:7" && background.Response()=="run:6","priority and all client responses");
+                }
+                lock(called)Check(string.Join(",",called)=="1,7,6","queued mutation not executed after cancellation, timeout or disconnect; foreground precedes background");
+            }
+        } finally {finish.Set();queue.Stop();Check(host.Join(5000),"idle readers and acceptor reaped");entered.Dispose();finish.Dispose();}
+    }
+
+    static void TestWorkerShutdown(string root,string config,bool write)
+    {
+        string folder=Path.Combine(root,write?"write-worker":"read-worker");Directory.CreateDirectory(folder);
+        string ready=Path.Combine(folder,"active"),finish=Path.Combine(folder,"release"),done=Path.Combine(folder,"done");
+        using (var worker=new ProjectWorker(typeof(DashboardMcpControlChecks).Assembly.Location,config,Path.Combine(root,"fixture.ap17"),300)) {
+            int pid=(int)worker.Describe()["worker_process_id"];
+            using (var child=Process.GetProcessById(pid)) {
+                try {
+                    try {worker.Call(write?"tia_import_block":"tia_connect",new Dictionary<string,object>{{"ready",ready},{"finish",finish},{"done",done}});throw new Exception("expected timeout");}
+                    catch(TimeoutException) {}
+                    Check(SpinWait.SpinUntil(() => File.Exists(ready), 5000),"worker received the request before forced shutdown test");
+                    worker.Dispose();
+                    if(write) {
+                        Check(!child.HasExited,"unknown write survives host disposal");
+                        File.WriteAllText(finish,"release");Check(child.WaitForExit(3000)&& File.Exists(done),"original write finishes exactly once");
+                    }
+                    else Check(child.WaitForExit(4000)&&!File.Exists(done),"hung attach helper reaped");
+                } finally {File.WriteAllText(finish,"release");if(!child.WaitForExit(1500))child.Kill();}
+            }
+        }
+    }
+    static void TestOrphan(string root,bool write)
+    {
+        string folder=Path.Combine(root,write?"orphan-write":"orphan-read");Directory.CreateDirectory(folder);
+        var init=new ProcessStartInfo(typeof(DashboardMcpControlChecks).Assembly.Location,
+            "orphan-parent \""+folder+"\" "+(write?"write":"read")){UseShellExecute=false,CreateNoWindow=true};
+        using(var parent=Process.Start(init)) Check(parent.WaitForExit(8000) && parent.ExitCode==0,"parent fixture exited with verified child ready");
+        int pid=int.Parse(File.ReadAllText(Path.Combine(folder,"pid")));
+        using(var orphan=Process.GetProcessById(pid)) {
+            try {
+                if (write) {
+                    Check(!orphan.WaitForExit(2000),"orphan watchdog preserves active mutation");
+                    File.WriteAllText(Path.Combine(folder,"finish"),"allow completion");
+                    Check(orphan.WaitForExit(4000) && File.Exists(Path.Combine(folder,"done")),"orphan write finished");
+                } else Check(orphan.WaitForExit(5000) && !File.Exists(Path.Combine(folder,"done")),"orphaned hung read reaped on parent death");
+            } finally {
+                File.WriteAllText(Path.Combine(folder,"finish"),"release");
+                if(!orphan.WaitForExit(2000))orphan.Kill();
+            }
+        }
+    }
+
     static void Test(string root)
     {
         string config=Path.Combine(root,"config.json"),other=Path.Combine(root,"different.json");
         Directory.CreateDirectory(root);File.WriteAllText(config,"{}");
+        TestQueue();
+        TestWorkerShutdown(root,config,false);
+        TestWorkerShutdown(root,config,true);
+        TestOrphan(root,false);TestOrphan(root,true);
         var user=OpennessUserStatus.Current();
         Check(!string.IsNullOrWhiteSpace(user.user) && user.group=="Siemens TIA Openness" && !string.IsNullOrWhiteSpace(user.message),"readonly current user and membership");
         Check(DashboardHostControl.Status(config,false).state=="stopped","stopped");
@@ -59,6 +183,13 @@ internal static class DashboardMcpControlChecks
                     {
                         output.WriteLine("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}");
                         Check(input.ReadLine().Contains("\"id\":1"),"real MCP ping before stop");
+                        using(var second=new TestClient(pipeName)) {
+                            second.Request(3,"ping");
+                            Check(second.Response().Contains("\"id\":3"),"idle first MCP client does not monopolize the host");
+                        }
+                        var remote=McpServer.CallSharedHost(config,pipeName,info,"tia_connection_status",new Dictionary<string,object>());
+                        // A standalone fixture has no tool catalog beside its executable. The tool error still proves the correlated reply completed.
+                        Check(remote.ContainsKey("content"),"verified same-host client round trip");
                         string sessions=Path.Combine(root,"simulation-sessions");Directory.CreateDirectory(sessions);
                         using(File.Open(Path.Combine(sessions,"mutation.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
                         {

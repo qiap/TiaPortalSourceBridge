@@ -119,13 +119,14 @@ namespace TiaPortalSourceBridge.Mcp
             }
             version = PortalRoute.Exact(version);
             var existing = workers.Where(pair => string.Equals(AppConfig.DetectProjectVersion(pair.Key), version, StringComparison.OrdinalIgnoreCase))
-                .Select(pair => pair.Value).FirstOrDefault(w => w.IsAlive && !w.IsBusy && Text(w.Describe(), "worker_state") == "ready");
+                .Select(pair => pair.Value).FirstOrDefault(w => w.IsAlive && !w.IsBusy && !(w is ProjectWorker && ((ProjectWorker)w).AwaitingLateResult) && Text(w.Describe(), "worker_state") == "ready");
             if (existing != null)
             {
                 try
                 {
                     return existing.Call("tia_list_open_projects", new Dictionary<string, object> { { "portal_version", version } });
                 }
+                catch (TimeoutException) { throw; } // The original discovery is still active.
                 catch
                 {
                     // Fallback to isolated discovery worker if existing worker fails
@@ -245,6 +246,11 @@ namespace TiaPortalSourceBridge.Mcp
             VerifyProject(Data(result), target);
             Data(result)["project_path"] = target;
             return result;
+        }
+        internal bool NeedsLocalReconciliation { get { return workers.Values.OfType<ProjectWorker>().Any(w => w.AwaitingLateResult); } }
+        internal void ReleaseForSharedHost()
+        {
+            if (workers.Count != 0 || discoveryWorkers.Count != 0) Dispose();
         }
         public void Dispose() { foreach (var worker in workers.Values) worker.Dispose(); workers.Clear(); foreach(var worker in discoveryWorkers.Values) worker.Dispose(); discoveryWorkers.Clear(); discoveryRetry.Clear(); }
     }

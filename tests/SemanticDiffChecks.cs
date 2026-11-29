@@ -61,6 +61,23 @@ internal static class SemanticDiffChecks
     static void Main(string[] args)
     {
         string xml = Xml(Net);
+        var fbEntry = new ManifestEntry { Kind = "Block", Name = "Host", Format = "XML" };
+        PlcManifestVerification.ValidateIdentity(fbEntry, xml);
+        Reject(() => PlcManifestVerification.ValidateIdentity(fbEntry, xml.Replace("<Name>Host", "<Name>Other")), "CLI rejects XML which names another object");
+        Check(PlcManifestVerification.MatchesReadback(fbEntry, xml, xml.Replace("yesterday", "today")), "export envelope ignored in CLI readback");
+        Check(!PlcManifestVerification.MatchesReadback(fbEntry, xml, xml.Replace("Sensor", "Other")), "LAD operand mismatch");
+        var udt = new ManifestEntry { Kind = "Type", Name = "T", Format = "XML" };
+        string typeXml = "<Document><SW.Types.PlcStruct><AttributeList><Name>T</Name><Interface><Sections><Section Name='None'><Member Name='X' Datatype='Bool'/></Section></Sections></Interface></AttributeList></SW.Types.PlcStruct></Document>";
+        PlcManifestVerification.ValidateIdentity(udt, typeXml);
+        Check(PlcManifestVerification.MatchesReadback(udt,typeXml,typeXml), "UDT readback");
+        Check(!PlcManifestVerification.MatchesReadback(udt,typeXml,typeXml.Replace("Bool","Int")), "UDT member type mismatch");
+        var textEntry = new ManifestEntry { Kind = "Block", Name = "Station", Format = "SCL" };
+        string st = "FUNCTION_BLOCK \"Station\"\r\nBEGIN\r\n X := 1;\r\nEND_FUNCTION_BLOCK\r\n";
+        PlcManifestVerification.ValidateIdentity(textEntry, st);
+        Check(PlcManifestVerification.MatchesReadback(textEntry,st,st.Replace("\r\n","\n")), "source line endings");
+        Check(!PlcManifestVerification.MatchesReadback(textEntry,st,st.Replace("1","2")), "SCL value mismatch");
+        Reject(() => PlcManifestVerification.ValidateIdentity(textEntry,st + st.Replace("Station","Other")), "additional undeclared mutation rejected");
+        Reject(() => PlcManifestVerification.ValidateIdentity(textEntry,st.Replace("FUNCTION_BLOCK","TYPE")), "different block namespace rejected");
         Check(SemanticDiff.Compare(xml,xml).changes.Count == 0, "same");
         Check(SemanticDiff.Compare(xml,xml.Replace("yesterday","today").Replace("ID='0'","ID='20'").Replace("ID='3'","ID='30'")).changes.Count == 0,"export metadata noise");
         string renumber = xml;

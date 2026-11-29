@@ -1,0 +1,79 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Web.Script.Serialization;
+using TiaPortalSourceBridge.Indexing;
+using TiaPortalSourceBridge.Openness;
+
+namespace TiaPortalSourceBridge.Mcp
+{
+    internal sealed partial class McpServer
+    {
+        private bool CanUseSnapshot(string name, Dictionary<string,object> args)
+        {
+            if (args == null) return false;
+            bool block = IsBlockSnapshotRead(name) && StringArg(args,"read_mode")=="cache";
+            if (!block && name != "tia_get_project_tree" && name != "tia_find_references" && name != "tia_get_task_context") return false;
+            if (BoolArg(args,"refresh_catalog",false) || (name=="tia_get_task_context" && BoolArg(args,"hydrate",true))) return false;
+            string project = StringArg(args,"project_path");
+            if (string.IsNullOrWhiteSpace(project)) return false;
+            ValidateRoute(args);
+            return File.Exists(project) && (block || new ProjectIndexStore(project,PortalRoute.FromProject(project)).Exists);
+        }
+
+        internal bool IsSnapshotRequest(Dictionary<string,object> request)
+        {
+            if (!Equals(Value(request,"method"),"tools/call")) return false;
+            var parameters = Value(request,"params") as Dictionary<string,object>;
+            try { return CanUseSnapshot(Convert.ToString(Value(parameters,"name")),Value(parameters,"arguments") as Dictionary<string,object>); }
+            catch (Exception) { return false; } // Let the normal protocol validation report this request.
+        }
+
+        private Dictionary<string,object> ReadSnapshot(string name, Dictionary<string,object> args)
+        {
+            string project = Path.GetFullPath(StringArg(args,"project_path"));
+            string version=PortalRoute.FromProject(project);
+            CheckSnapshotProfile(name,version);
+            var store = new ProjectIndexStore(project,version);
+            if (IsBlockSnapshotRead(name)) {
+                BlockReadMode(args);
+                return ReadCachedSnapshot(name,args,store);
+            }
+            var result = CallIndexTool(name,args,null,store);
+            var json = new JavaScriptSerializer { MaxJsonLength=32*1024*1024 };
+            var data = result["structuredContent"] as Dictionary<string,object>;
+            if (data == null) result["structuredContent"] = data = (Dictionary<string,object>)json.DeserializeObject(json.Serialize(result["structuredContent"]));
+            data["project_path"]=project;
+            data["source"]="index_cache";
+            return result;
+        }
+
+        // Uses a per-call store and serializer. This thread never touches an Openness object or the host's protocol writer.
+        internal string ReadSnapshotReply(Dictionary<string,object> request)
+        {
+            var parameters = (Dictionary<string,object>)Value(request,"params");
+            string name = StringArg(parameters,"name");
+            var args = (Dictionary<string,object>)Value(parameters,"arguments");
+            var log = ExecutionLog.Begin(_configPath,"MCP",name,StringArg(args,"project_path"));
+            using (var metrics = OperationMetrics.Begin()) {
+                Dictionary<string,object> result;
+                try {
+                    string mode = StringArg(args,"response_mode");
+                    if (mode!="" && mode!="compact" && mode!="full") throw new ArgumentException("response_mode 必须为 full 或 compact。");
+                    result=ReadSnapshot(name,args);
+                    if (mode=="compact") CompactResponse(result);
+                    bool failed=Equals(Value(result,"isError"),true);
+                    log.Update(failed?"failed":"completed",failed?"快照读取未完成":"读取索引快照完成",true);
+                } catch (Exception ex) {
+                    result=ToolResult("操作失败："+RootMessage(ex),true,null);
+                    result["diagnostic"]=ToolTextSummary.Failure(name,args,ex,RootMessage(ex));
+                    log.Update("failed",RootMessage(ex),true);
+                }
+                ToolTextSummary.Apply(name,args,result);
+                metrics.Attach(result);
+                var json = new JavaScriptSerializer { MaxJsonLength=32*1024*1024 };
+                return json.Serialize(new { jsonrpc="2.0", id=Value(request,"id"), result=result });
+            }
+        }
+    }
+}

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
 using TiaPortalSourceBridge.Configuration;
+using TiaPortalSourceBridge.Mcp;
 
 namespace TiaPortalSourceBridge.Openness
 {
@@ -23,65 +24,64 @@ namespace TiaPortalSourceBridge.Openness
             _api = session.Api;
         }
 
-        public ImportResult Import(PlcContext plc)
+        public ImportResult Import(PlcContext plc, Action<Action> afterCommit = null)
         {
             _plc = plc;
             _plcSoftware = plc.Software;
             ExportManifest manifest = ReadManifest();
-            ImportResult result = new ImportResult();
-            List<ImportFailure> pending = new List<ImportFailure>();
-
-            IEnumerable<ManifestEntry> ordered = manifest.Objects
-                .OrderBy(e => ImportOrder(e))
-                .ThenBy(e => e.GroupPath)
-                .ThenBy(e => e.Name);
-
-            foreach (ManifestEntry entry in ordered)
-            {
-                string error;
-                if (TryImport(entry, out error))
-                {
-                    result.SuccessCount++;
-                    Console.WriteLine("[导入] " + entry.RelativePath);
-                }
-                else
-                {
-                    pending.Add(new ImportFailure
+            var blocks = new BlockOperations(_session, plc);
+            var blockGroups = new Lazy<ILookup<string, string>>(() =>
+                PlcManifestVerification.GroupIndex(blocks.GetCachedBlocks(true), item => item.UnitName));
+            var typeGroups = new Lazy<ILookup<string, string>>(() =>
+                PlcManifestVerification.GroupIndex(blocks.GetCachedTypes(true), item => item.UnitName));
+            string backupRoot = Path.Combine(Path.GetDirectoryName(_config.ConfigFilePath), "block-backups",
+                "batch-cli-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N"));
+            var backups = new Dictionary<ManifestEntry, string>();
+            Console.WriteLine("PLC 对象备份目录：" + backupRoot);
+            Action compile = afterCommit == null ? (Action)(() => {
+                var compiled = _session.CompilePlc(plc);
+                Console.WriteLine(compiled.ToReport());
+                if (compiled.ErrorCount != 0) throw new InvalidOperationException("导入后 PLC 编译失败。");
+            }) : null;
+            ImportResult result = ManifestImport.Run(manifest.Objects, _config.SourceDirectory, ImportOrder,
+                e => e.UnitName, _config.ContinueOnError,
+                (entry, file) => {
+                    string backup = backups[entry];
+                    object current = FindExact(entry);
+                    if ((current == null) != (backup == null))
+                        throw new InvalidOperationException("软件单元内对象自预检后已改变：" + entry.Name);
+                    if (current != null)
                     {
-                        Entry = entry,
-                        FirstError = error,
-                        RetryError = ""
-                    });
-                    Console.Error.WriteLine("[待重试] " + entry.RelativePath + ": " + FirstLine(error));
-                    if (!_config.ContinueOnError) break;
-                }
-            }
-
-            if (pending.Count > 0 && _config.ContinueOnError)
-            {
-                Console.WriteLine();
-                Console.WriteLine("首次导入有 " + pending.Count + " 个对象未成功；依赖对象已导入完毕，现在自动重试。");
-                List<ImportFailure> stillFailing = new List<ImportFailure>();
-                foreach (ImportFailure failure in pending)
-                {
-                    string retryError;
-                    if (TryImport(failure.Entry, out retryError))
-                    {
-                        result.SuccessCount++;
-                        Console.WriteLine("[重试成功] " + failure.Entry.RelativePath);
+                        string original = File.ReadAllText(backup);
+                        string live = blocks.Export(current);
+                        if (!PlcManifestVerification.MatchesXml(original, live))
+                            throw new InvalidOperationException("软件单元内对象与备份不一致：" + backup);
                     }
-                    else
+                    if (PlcManifestVerification.IsXml(entry)) ImportXml(entry, file, current != null);
+                    else ImportSource(entry, file);
+                },
+                (entry, file) => {
+                    PlcManifestVerification.ValidateIdentity(entry, File.ReadAllText(file));
+                    bool known = PlcManifestVerification.HasExactTarget(PlcManifestVerification.IsType(entry) ?
+                        typeGroups.Value : blockGroups.Value, entry, entry.UnitName);
+                    object existing = FindExact(entry);
+                    if (known != (existing != null)) throw new InvalidOperationException("目标组与当前目录清单不一致：" + entry.Name);
+                    backups[entry] = existing == null ? null : BackupRecord.Write(backupRoot, entry.Name,
+                        blocks.Export(existing), _session.GetProjectPath(), plc.DisplayName, entry.GroupPath, entry.Kind, entry.Name, (entry.UnitName ?? "").Trim());
+                }, compile,
+                (entry, file) => {
+                    object current = FindExact(entry);
+                    if (current == null) throw new InvalidDataException("指定软件单元及组内未找到回读对象：" + entry.Name);
+                    string actual = PlcManifestVerification.IsXml(entry) ? blocks.Export(current) :
+                        blocks.ExportReadableSource(SoftwareUnitHelper.ResolveContainer(_api, plc, entry.UnitName), current, "." + entry.Format.ToLowerInvariant());
+                    if (!PlcManifestVerification.MatchesReadback(entry, File.ReadAllText(file), actual))
                     {
-                        failure.RetryError = retryError;
-                        stillFailing.Add(failure);
-                        Console.Error.WriteLine("[失败] " + failure.Entry.RelativePath + ": " + FirstLine(retryError));
+                        Directory.CreateDirectory(backupRoot);
+                        string evidence = Path.Combine(backupRoot, "readback-" + Guid.NewGuid().ToString("N") + ".txt");
+                        File.WriteAllText(evidence, actual, new UTF8Encoding(false));
+                        throw new InvalidDataException("PLC 回读与请求不符，回读文件 " + evidence);
                     }
-                }
-                pending = stillFailing;
-            }
-
-            result.Failures.AddRange(pending);
-            result.FailureCount = pending.Count;
+                }, afterCommit, uniquePlcNames: true);
             result.ErrorLogPath = UpdateFailureLog(result, manifest);
 
             if (result.FailureCount == 0 && _config.SaveProjectAfterImport)
@@ -97,55 +97,28 @@ namespace TiaPortalSourceBridge.Openness
             return result;
         }
 
-        private bool TryImport(ManifestEntry entry, out string error)
+        private object FindExact(ManifestEntry entry)
         {
-            error = "";
-            try
+            object container = SoftwareUnitHelper.ResolveContainer(_api, _plc, entry.UnitName);
+            bool type = PlcManifestVerification.IsType(entry);
+            object group = EnsureGroup(_api.Get(container, type ? "TypeGroup" : "BlockGroup", true), entry.GroupPath, false);
+            if (group == null) return null;
+            object items = _api.Get(group, type ? "Types" : "Blocks", true);
+            try { return _api.Invoke(items, "Find", entry.Name); }
+            catch (MissingMethodException)
             {
-                if (entry == null)
-                {
-                    throw new InvalidOperationException("manifest 中包含空对象。");
-                }
-                if (string.IsNullOrWhiteSpace(entry.RelativePath))
-                {
-                    throw new InvalidOperationException("manifest 对象缺少 RelativePath: " + entry.Name);
-                }
-
-                string fullPath = Path.GetFullPath(Path.Combine(_config.SourceDirectory, entry.RelativePath));
-                if (!IsInside(_config.SourceDirectory, fullPath))
-                {
-                    throw new InvalidOperationException("manifest 中的路径越过了 sourceDirectory。");
-                }
-                if (!File.Exists(fullPath))
-                {
-                    throw new FileNotFoundException("找不到文件。", fullPath);
-                }
-
-                if (string.Equals(entry.Format, "XML", StringComparison.OrdinalIgnoreCase))
-                {
-                    ImportXml(entry, fullPath);
-                }
-                else
-                {
-                    ImportSource(entry, fullPath);
-                }
-                return true;
-            }
-            catch (Exception ex)
-            {
-                error = ex.ToString();
-                return false;
+                return _api.Items(items).SingleOrDefault(item => String.Equals(_api.GetString(item, "Name"), entry.Name, StringComparison.OrdinalIgnoreCase));
             }
         }
 
-        private void ImportXml(ManifestEntry entry, string file)
+        private void ImportXml(ManifestEntry entry, string file, bool existed)
         {
             object container = SoftwareUnitHelper.ResolveContainer(_api, _plc, entry.UnitName);
             bool isType = string.Equals(entry.Kind, "Type", StringComparison.OrdinalIgnoreCase);
             object root = _api.Get(container, isType ? "TypeGroup" : "BlockGroup", true);
             object targetGroup = EnsureGroup(root, entry.GroupPath);
             object composition = _api.Get(targetGroup, isType ? "Types" : "Blocks", true);
-            object options = _api.EnumValue("Siemens.Engineering.ImportOptions", "Override");
+            object options = _api.EnumValue("Siemens.Engineering.ImportOptions", existed ? "Override" : "None");
             if (_api.TryRequireType("Siemens.Engineering.SW.SWImportOptions") != null)
             {
                 object swOpts = _api.CombineEnumFlags("Siemens.Engineering.SW.SWImportOptions",
@@ -177,19 +150,14 @@ namespace TiaPortalSourceBridge.Openness
                     : _api.Get(container, "BlockGroup", true);
                 object targetGroup = EnsureGroup(root, entry.GroupPath);
 
-                if (string.IsNullOrWhiteSpace(entry.GroupPath))
+                if (string.IsNullOrWhiteSpace(entry.GroupPath) && string.IsNullOrWhiteSpace(entry.UnitName))
                 {
                     try { _api.Invoke(externalSource, "GenerateBlocksFromSource", option); }
                     catch (MissingMethodException) { _api.Invoke(externalSource, "GenerateBlocksFromSource"); }
                 }
                 else
                 {
-                    try { _api.Invoke(externalSource, "GenerateBlocksFromSource", targetGroup, option); }
-                    catch (MissingMethodException)
-                    {
-                        Console.WriteLine("[提示] 当前 TIA 版本不支持按用户组生成源码，改为生成到根组: " + entry.Name);
-                        _api.Invoke(externalSource, "GenerateBlocksFromSource", option);
-                    }
+                    _api.Invoke(externalSource, "GenerateBlocksFromSource", targetGroup, option);
                 }
             }
             finally
@@ -204,7 +172,7 @@ namespace TiaPortalSourceBridge.Openness
             }
         }
 
-        private object EnsureGroup(object root, string groupPath)
+        private object EnsureGroup(object root, string groupPath, bool create = true)
         {
             object current = root;
             foreach (string name in PathTools.SplitGroupPath(groupPath))
@@ -212,6 +180,7 @@ namespace TiaPortalSourceBridge.Openness
                 object groups = _api.Get(current, "Groups", true);
                 object next = _api.Items(groups).FirstOrDefault(g =>
                     string.Equals(_api.GetString(g, "Name"), name, StringComparison.OrdinalIgnoreCase));
+                if (next == null && !create) return null;
                 if (next == null)
                 {
                     next = _api.Invoke(groups, "Create", name);
@@ -279,11 +248,6 @@ namespace TiaPortalSourceBridge.Openness
                 text.AppendLine("Kind=" + entry.Kind + "; Name=" + entry.Name + "; Language=" + entry.Language + "; Format=" + entry.Format);
                 text.AppendLine("First attempt:");
                 text.AppendLine(failure.FirstError);
-                if (!string.IsNullOrWhiteSpace(failure.RetryError))
-                {
-                    text.AppendLine("Retry:");
-                    text.AppendLine(failure.RetryError);
-                }
                 text.AppendLine();
             }
 
@@ -315,17 +279,6 @@ namespace TiaPortalSourceBridge.Openness
                     || string.Equals(entry.Language, "DB", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static string FirstLine(string value)
-        {
-            if (string.IsNullOrWhiteSpace(value)) return "未知错误";
-            int end = value.IndexOfAny(new[] { '\r', '\n' });
-            return end < 0 ? value : value.Substring(0, end);
-        }
 
-        private static bool IsInside(string root, string file)
-        {
-            string normalizedRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            return file.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
-        }
     }
 }

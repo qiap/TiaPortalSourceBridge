@@ -120,7 +120,7 @@ namespace TiaPortalSourceBridge.Web
                 }
                 if(req.ContentLength64<0 || req.ContentLength64>4096 || !(req.ContentType??"").StartsWith("application/json",StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("请从看板选择客户端安装技能。");
-                var args=_json.Deserialize<Dictionary<string,object>>(ReadBody(req));
+                var args=RequestJson().Deserialize<Dictionary<string,object>>(ReadBody(req));
                 if(args==null || args.Count!=2 || !args.ContainsKey("client") || !args.ContainsKey("revision"))throw new ArgumentException("需要客户端和已读取的版本。");
                 SendJson(res,200,AiSkillInstall.Install(get(Text(args,"client")),Text(args,"revision")));
             } catch(Exception ex){SendJson(res,409,new{error=ex.Message});}

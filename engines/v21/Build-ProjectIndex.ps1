@@ -61,6 +61,12 @@ function Get-ScopeStatus($Status) {
     return @{total=[int]$layer[0].total;ready=[int]$layer[0].ready;pending=([int]$layer[0].total-[int]$layer[0].ready);errors=[int]$layer[0].errors}
 }
 
+function Get-NextIndexBatchSize([int]$Current,[int]$Maximum,[long]$ElapsedMs,[int]$Processed,[int]$BudgetMs) {
+    if($ElapsedMs -le 0 -or $Processed -le 0){return $Current}
+    $estimate=[Math]::Floor(0.75 * $BudgetMs * $Processed / $ElapsedMs)
+    return [int][Math]::Max(1,[Math]::Min($Maximum,[Math]::Min($Current * 2,$estimate)))
+}
+
 function Invoke-IndexRequest([string]$Method,$Parameters) {
     $script:requestId++
     $request=@{jsonrpc='2.0';id=$script:requestId;method=$Method;params=$Parameters}|ConvertTo-Json -Depth 30 -Compress
@@ -104,7 +110,7 @@ try {
     Write-Host ('建立目录和 {0} 层内容索引；可用 -Resume 继续。' -f $Scope)
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName=$ExecutablePath
-    # A dedicated STA worker keeps this CLI independent of the persistent gateway's single client pipe.
+    # This edition uses its V21 configuration and the cross-process project guard.
     $info.Arguments='mcp-project-worker --config "'+$ConfigPath+'"'
     $info.WorkingDirectory=$PSScriptRoot
     $info.UseShellExecute=$false;$info.CreateNoWindow=$true
@@ -128,8 +134,10 @@ try {
     $report['scope_status']=$scopeStatus
     $reasonLabels=@{catalog_only='首次读取';missing_content='缓存缺失';forced_refresh='强制重建';marked_dirty='有工程写入';metadata_changed='块属性变更';no_comparable_stamp='缺少可比时间戳';stamp_changed='修改时间变化'}
     $batchLimit=[Math]::Max(100,([int]$status.total*2+10))
+    $currentBatchSize=$BatchSize
+    $maximumBatchSize=if($PSBoundParameters.ContainsKey('BatchSize')){$BatchSize}else{100}
     for($batch=1;$batch -le $batchLimit -and $scopeStatus.pending -gt 0;$batch++) {
-        $reply=Invoke-IndexRequest 'tools/call' @{name='tia_build_project_index';arguments=@{project_path=$project;detail_level='content';kind_filter=$kindFilter;include_all_content=($Scope -eq 'All');max_objects=$BatchSize;time_budget_ms=$TimeBudgetMs;response_mode='compact'}}
+        $reply=Invoke-IndexRequest 'tools/call' @{name='tia_build_project_index';arguments=@{project_path=$project;detail_level='content';kind_filter=$kindFilter;include_all_content=($Scope -eq 'All');max_objects=$currentBatchSize;time_budget_ms=$TimeBudgetMs;response_mode='compact'}}
         $data=$reply.structuredContent;$status=$data.status;$scopeStatus=Get-ScopeStatus $status
         foreach($key in @('total','ready','pending','errors')){$report[$key]=[int]$status.$key}
         $report.warnings=@($status.warnings)
@@ -139,7 +147,8 @@ try {
             '{0} {1}' -f $label,$_.Value
         })
         if($readReasons.Count){Write-Host ('读取原因：'+($readReasons -join '，'))}
-        $report.batches+=@{batch=$batch;read_reasons=$data.read_reasons;updated=[int]$data.updated;failed=[int]$data.failed;ready=[int]$status.ready;pending=[int]$status.pending;execution_ms=$reply._meta.performance.execution_ms}
+        $report.batches+=@{batch=$batch;max_objects=$currentBatchSize;elapsed_ms=$data.elapsed_ms;read_reasons=$data.read_reasons;updated=[int]$data.updated;failed=[int]$data.failed;ready=[int]$status.ready;pending=[int]$status.pending;execution_ms=$reply._meta.performance.execution_ms}
+        $currentBatchSize=Get-NextIndexBatchSize $currentBatchSize $maximumBatchSize $data.elapsed_ms ([int]$data.updated+[int]$data.failed) $TimeBudgetMs
         Write-Host ('[{0}] {1} 已索引 {2}/{3}，失败 {4}，本批新增 {5}。' -f $batch,$Scope,$scopeStatus.ready,$scopeStatus.total,$scopeStatus.errors,$data.updated)
         if([int]$scopeStatus.pending -eq 0 -or [int]$scopeStatus.pending -eq [int]$scopeStatus.errors){break}
         if(([int]$data.updated+[int]$data.failed) -eq 0){throw '本批没有取得进展，但仍有未完成对象；请查看索引状态后重试。'}
@@ -189,7 +198,11 @@ finally {
         $report['finished_at']=[DateTimeOffset]::Now.ToString('o');$report['elapsed_ms']=$timer.ElapsedMilliseconds;$report['exit_code']=$exitCode
         try{
             [IO.Directory]::CreateDirectory((Split-Path -Parent $ReportPath))|Out-Null
-            [IO.File]::WriteAllText($ReportPath,($report|ConvertTo-Json -Depth 15),$utf8)
+            $temporaryReport=$ReportPath+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+            try {
+                [IO.File]::WriteAllText($temporaryReport,($report|ConvertTo-Json -Depth 15),$utf8)
+                if([IO.File]::Exists($ReportPath)){[IO.File]::Replace($temporaryReport,$ReportPath,[NullString]::Value)}else{[IO.File]::Move($temporaryReport,$ReportPath)}
+            } finally {if([IO.File]::Exists($temporaryReport)){[IO.File]::Delete($temporaryReport)}}
             Write-Host ('索引位置：'+$indexDirectory)
             Write-Host ('结果报告：'+$ReportPath)
             Write-Host ('总用时：{0:N2} 秒。' -f ($timer.ElapsedMilliseconds/1000))

@@ -129,6 +129,15 @@ internal static class BrowserLifetimeChecks
             leases.Heartbeat("stable", "new-page", t.AddSeconds(121));
             leases.Release("stable", "old-page", t.AddSeconds(122)); Check(leases.Count == 1, "late old release preserves refreshed page");
             leases.Release("stable", "new-page", t.AddSeconds(123)); Check(leases.Count == 0, "current page release");
+            var plcs=new List<Dictionary<string,string>>();
+            foreach(var station in new[]{"station1","station2"})
+                plcs.Add(new Dictionary<string,string>{{"cpuName","CPU"},{"fullName",station+" / CPU"},{"stationName",station},{"displayName","CPU"}});
+            Check(WebServer.ResolveDashboardPlc(plcs,"CPU")==null,"ambiguous PLC alias");
+            Check(WebServer.ResolveDashboardPlc(plcs,"")==null,"multiple PLCs require an explicit selection");
+            Check(WebServer.ResolveDashboardPlc(plcs,"station2 / CPU")==plcs[1],"exact full identity");
+            plcs.RemoveAt(1);
+            Check(WebServer.ResolveDashboardPlc(plcs,"")==plcs[0],"single PLC default");
+            Check(WebServer.ResolveDashboardPlc(plcs,"removed")==null,"do not silently retarget a different PLC");
             CheckServerLifetime();
             Console.WriteLine("PASS: " + checks + " browser checks (refresh, suspended tabs, explicit shutdown, pending tasks; no TIA connection).");
             return 0;

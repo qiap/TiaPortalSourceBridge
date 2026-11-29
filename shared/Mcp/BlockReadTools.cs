@@ -49,8 +49,10 @@ namespace TiaPortalSourceBridge.Mcp
                     "all_reads_succeeded",rows.All(r=>(bool)r["ok"]),"coverage_scope","requested_names_only; view coverage and pagination are reported per item", "items",rows));
         }
         private Dictionary<string,object> ReadCachedBlocks(string tool,Dictionary<string,object> args,AppConfig config)
+        { return ReadCachedSnapshot(tool,args,Index(config)); }
+        private Dictionary<string,object> ReadCachedSnapshot(string tool,Dictionary<string,object> args,ProjectIndexStore snapshot)
         {
-            var rows=Index(config).CachedBlocks(StringArg(args,"plc_name"),StringArg(args,"unit_name"),StringArg(args,"group_path"),BlockReadNames(tool,args));
+            var rows=snapshot.CachedBlocks(StringArg(args,"plc_name"),StringArg(args,"unit_name"),StringArg(args,"group_path"),BlockReadNames(tool,args));
             foreach(var row in rows)if((bool)row["ok"]) {
                 string payload=StringArg(row,"payload");row.Remove("payload");
                 try{

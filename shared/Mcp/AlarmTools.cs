@@ -52,12 +52,42 @@ namespace TiaPortalSourceBridge.Mcp
             Func<Dictionary<string, object>> work = () => {
                 using (var metrics = OperationMetrics.Begin()) {
                     Dictionary<string, object> result;
-                    try { result = CallAlarmToolCore(name, args); }
+                    try { result = CallGuardedAlarmTool(name, args); }
                     catch (Exception ex) { result = ToolResult("操作失败：" + RootMessage(ex), true, Dict()); }
                     metrics.Attach(result); return result;
                 }
             };
             return StringArg(args, "source_file").Length > 0 ? work() : AlarmSta(work, 4 * timeout + 5000, true);
+        }
+        private Dictionary<string, object> CallGuardedAlarmTool(string name, Dictionary<string,object> args)
+        {
+            // The router handles UI automation locally. Hold the project receipt on its STA thread,
+            // including when the caller has timed out but UI automation is still running.
+            // A project worker already holds this receipt (also for nested companion writes).
+            if (_projects == null || StringArg(args, "source_file").Length != 0) return CallAlarmToolCore(name, args);
+            string project = StringArg(args, "project_path");
+            if (String.IsNullOrEmpty(project)) project = _projects.TryResolveSingleProject();
+            if (String.IsNullOrEmpty(project)) throw new ArgumentException("请指定报警操作所属的工程。");
+            var bound = new Dictionary<string,object>(args);
+            bound["project_path"] = project;
+            bool write = name == "tia_write_hmi_alarms" && !BoolArg(args, "dry_run", true);
+            using (var lease = ProjectOperationGuard.Enter(project, name, StringArg(bound,"bridge_operation_id"), write,
+                write ? ProjectOperationGuard.RequestKey(bound) : null))
+            {
+                try
+                {
+                    var result = CallAlarmToolCore(name, bound);
+                    var data = Value(result, "structuredContent") as Dictionary<string,object>;
+                    if (data == null || !Equals(Value(data,"outcome_unknown"),true))
+                        lease.Complete(Equals(Value(result,"isError"),true));
+                    return result;
+                }
+                catch (Exception ex)
+                {
+                    if (!write || !ProjectOperationGuard.IsTransportFailure(ex)) lease.Complete(true);
+                    throw;
+                }
+            }
         }
         private Dictionary<string, object> CallAlarmToolCore(string name, Dictionary<string, object> args)
         {
@@ -79,7 +109,10 @@ namespace TiaPortalSourceBridge.Mcp
             string directory = Path.Combine(sessionsRoot, Guid.NewGuid().ToString("N"));
             AlarmSnapshot snapshot;
             var watch = Stopwatch.StartNew();
-            string mutexName = "Local\\TiaSourceBridge-HmiAlarmUI-" + System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+            string mutexName = null;
+            if (live)
+                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                    mutexName = "Local\\TiaSourceBridge-HmiAlarmUI-" + identity.User.Value;
             using (var mutex = live ? new Mutex(false, mutexName) : null)
             {
                 bool held = false;
@@ -146,7 +179,7 @@ namespace TiaPortalSourceBridge.Mcp
                         result["verified"] = true; result["may_have_changed"] = false;
                         var info = new FileInfo(readback); alarmSnapshots[key] = new AlarmSnapshot { Book = actual, Captured = DateTime.UtcNow, Path = readback, Length = info.Length, Modified = info.LastWriteTimeUtc.Ticks };
                     }
-                    catch (Exception ex) { result["error"] = RootMessage(ex); result["elapsed_ms"] = watch.ElapsedMilliseconds; return ToolResult("报警工程写入或回读未完成；请查看 imported/may_have_changed，未自动重试。", true, result); }
+                    catch (Exception ex) { result["outcome_unknown"] = true; result["error"] = RootMessage(ex); result["elapsed_ms"] = watch.ElapsedMilliseconds; return ToolResult("报警工程写入或回读未完成；请查看 imported/may_have_changed，未自动重试。", true, result); }
                     result["elapsed_ms"] = watch.ElapsedMilliseconds;
                     return ToolResult("报警已导入并回读确认；未编译、保存或下载。", false, result);
                 }

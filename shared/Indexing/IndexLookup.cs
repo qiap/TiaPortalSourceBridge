@@ -16,6 +16,7 @@ namespace TiaPortalSourceBridge.Indexing
     }
     internal sealed class IndexLookupFile
     {
+        public int schema { get; set; }
         public string parser { get; set; }
         public List<IndexLookupDocument> documents { get; set; }
     }
@@ -86,6 +87,35 @@ namespace TiaPortalSourceBridge.Indexing
                 foreach (string id in ids) if (found.Add(id) && entriesById.ContainsKey(id)) yield return entriesById[id];
             }
         }
+        // Re-evaluate static target evidence against this query's catalog and dirty snapshot.
+        // The caller's own XML may still be reusable when its callee has changed or disappeared.
+        private object StaticDependencyState(IndexEntry caller, IndexContent content, QueryState snapshot, int evidenceLimit)
+        {
+            const int checkLimit = 256;
+            var refs = (content == null ? Enumerable.Empty<IndexReference>() : content.references)
+                .Where(r => r.relation == "calls" || r.relation == "uses_type")
+                .GroupBy(r => r.relation + "\n" + r.target, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First()).ToArray();
+            int issues = 0;
+            var evidence = new List<object>();
+            foreach (var reference in refs.Take(checkLimit))
+            {
+                string kind = reference.relation == "calls" ? "plc.block" : "plc.type";
+                var candidates = ResolveDefinitions(reference.target).Where(e => e.kind == kind && e.owner == caller.owner &&
+                    e.unit_name == caller.unit_name && e.object_namespace == caller.object_namespace &&
+                    (string.Equals(e.name,reference.target,StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(ContentIndexer.ComponentName(e.name),reference.target,StringComparison.OrdinalIgnoreCase))).Take(2).ToArray();
+                string state = candidates.Length == 0 ? "unresolved_in_scope" :
+                    candidates.Length > 1 ? "ambiguous" : State(candidates[0], snapshot);
+                if (state == "ready") continue;
+                issues++;
+                if (evidence.Count < evidenceLimit) evidence.Add(new { reference.relation, reference.target,
+                    state, id = candidates.Length == 1 ? candidates[0].id : null });
+            }
+            return new { basis = "explicit_CallInfo_and_declared_types", source_state = State(caller,snapshot),
+                total = refs.Length, checked_count = Math.Min(checkLimit, refs.Length), unresolved_or_pending = issues,
+                evidence, omitted_evidence = issues - evidence.Count };
+        }
         private object[] ResolveAddresses(IndexEntry entry, string symbol, QueryState snapshot)
         {
             return ResolveDefinitions(symbol).Where(e => e.kind == "plc.tags" && e.owner == entry.owner && e.unit_name == entry.unit_name)
@@ -103,7 +133,7 @@ namespace TiaPortalSourceBridge.Indexing
                     if (File.Exists(path))
                     {
                         var saved = IndexJson.Serializer().Deserialize<IndexLookupFile>(File.ReadAllText(path));
-                        if (saved.parser == ContentIndexer.ParserVersion)
+                        if (saved.schema == 2 && saved.parser == ContentIndexer.ParserVersion)
                             foreach (var d in saved.documents) { lookupDocuments[d.id] = d; AddLookup(d); }
                     }
                 }
@@ -114,7 +144,8 @@ namespace TiaPortalSourceBridge.Indexing
             foreach (var d in lookupDocuments.Values.ToArray())
             {
                 IndexEntry e;
-                if (!entriesById.TryGetValue(d.id, out e) || e.content_hash != d.hash || d.hash.Length > 0 && !File.Exists(Path.Combine(Root, "content", d.hash + ".json")))
+                if (!entriesById.TryGetValue(d.id, out e) || d.hash !=
+                    (HashHexRegex.IsMatch(e.content_hash ?? "") && File.Exists(Path.Combine(Root,"content",e.content_hash+".json")) ? e.content_hash : ""))
                 { RemoveLookup(d); changed = true; }
             }
             foreach (var e in entriesById.Values)
@@ -122,7 +153,7 @@ namespace TiaPortalSourceBridge.Indexing
                 if (lookupDocuments.ContainsKey(e.id)) continue;
                 var c = Content(e);
                 // Catalog-only names also resolve dependencies without requiring a content export.
-                var d = new IndexLookupDocument { id = e.id, hash = e.content_hash, search_text = c == null ? "" : c.search_text,
+                var d = new IndexLookupDocument { id = e.id, hash = c == null ? "" : e.content_hash, search_text = c == null ? "" : c.search_text,
                     definitions = new List<string> { e.name, ContentIndexer.ComponentName(e.name) }, bindings = c == null ? new List<IndexBinding>() : c.bindings, references = c == null ? new List<IndexReference>() : c.references };
                 if (c != null) d.definitions.AddRange(c.definitions.Where(s => !string.IsNullOrEmpty(s)).SelectMany(s => new[] { s, ContentIndexer.ComponentName(s) }));
                 lookupDocuments[e.id] = d; AddLookup(d); changed = true;
@@ -131,7 +162,7 @@ namespace TiaPortalSourceBridge.Indexing
             {
                 rankedPlans.Clear(); contextPlans.Clear();
                 // A stale concurrent cache is harmless: every load validates IDs and hashes against the catalog.
-                try { using (Lock()) Atomic(path, IndexJson.Serializer().Serialize(new IndexLookupFile { parser = ContentIndexer.ParserVersion, documents = lookupDocuments.Values.ToList() })); }
+                try { using (Lock()) Atomic(path, IndexJson.Serializer().Serialize(new IndexLookupFile { schema = 2, parser = ContentIndexer.ParserVersion, documents = lookupDocuments.Values.ToList() })); }
                 catch (IOException) { } // Query results must not depend on acquiring the optional cache writer lock.
             }
         }

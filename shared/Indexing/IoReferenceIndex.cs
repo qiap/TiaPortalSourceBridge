@@ -30,7 +30,9 @@ namespace TiaPortalSourceBridge.Indexing
         internal string IoSource(IndexEntry entry)
         {
             if (string.IsNullOrEmpty(entry.content_hash) || !HashHexRegex.IsMatch(entry.content_hash)) throw new System.IO.IOException("未找到源码：" + entry.name);
-            return System.IO.File.ReadAllText(System.IO.Path.Combine(Root,"source",entry.content_hash + ".xml"));
+            string source = ReadShared(System.IO.Path.Combine(Root,"source",entry.content_hash + ".xml"));
+            CheckSourceIdentity(source, entry);
+            return source;
         }
         // One pass over the selected PLC; do not mix same-named tags from other PLCs.
         internal object IoReferenceSnapshot(string owner)

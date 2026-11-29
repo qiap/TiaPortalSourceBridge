@@ -26,6 +26,10 @@ namespace TiaPortalSourceBridge.Online
     internal sealed class OnlineTools : IDisposable
     {
         private readonly object gate=new object();
+        // Serialize complete commands, including stopping a watch/lease outside the data lock.
+        private readonly object commands = new object();
+        private readonly object cancelGate = new object();
+        private bool disposed;
         private readonly string root;
         private readonly JavaScriptSerializer json=new JavaScriptSerializer {MaxJsonLength=32*1024*1024};
         private S7Connection connection;
@@ -66,9 +70,22 @@ namespace TiaPortalSourceBridge.Online
         private object Result(string text,object data,bool error=false){return Map("content",new[]{Map("type","text","text",text)},"isError",error,"structuredContent",data);}
         public object Call(string name,Dictionary<string,object> args)
         {
+            lock (commands)
+            {
+                if (disposed) throw new ObjectDisposedException("OnlineTools");
+                try { return Dispatch(name, args); }
+                finally
+                {
+                    lock (gate) if (connection != null && !connection.IsOpen) Disconnect();
+                }
+            }
+        }
+
+        private object Dispatch(string name,Dictionary<string,object> args)
+        {
             if(name=="tia_online_watch_stop") {StopWatch();lock(gate)return Result("在线记录已停止。",WatchState());}
-            if(name=="tia_online_disconnect"){StopLease();StopWatch();lock(gate){Disconnect();return Result("在线连接已关闭；没有停止 CPU 或修改程序。",Status());}}
-            if(name=="tia_online_connect") {StopLease();StopWatch(); lock(gate)return Connect(args);}
+            if(name=="tia_online_disconnect"){StopWatch();StopLease();lock(gate){Disconnect();return Result("在线连接已关闭；没有停止 CPU 或修改程序。",Status());}}
+            if(name=="tia_online_connect") {StopWatch();StopLease(); lock(gate)return Connect(args);}
             lock(gate)
             {
                 if(name=="tia_online_status")return Result("在线通信状态",Status());
@@ -143,6 +160,11 @@ namespace TiaPortalSourceBridge.Online
         private void EnsureConnected(){if(connection==null)throw new InvalidOperationException("Call tia_online_connect first; Openness connection is separate.");}
         private Dictionary<string,object> Read(string[] names)
         {
+            return ReadCore(names, CancellationToken.None);
+        }
+
+        private Dictionary<string,object> ReadCore(string[] names, CancellationToken cancel)
+        {
             var requests=names.Select(n=>new {Name=n,Tag=Resolve(n)}).Select(v=>new {v.Name,v.Tag,Address=PlcAddress.Parse(v.Tag.Address,v.Tag.Type)}).OrderBy(v=>v.Address.Db).ThenBy(v=>v.Address.Offset).ToArray();
             var values=new Dictionary<string,object>();bool complete=true;
             int i=0;string started=Stamp();
@@ -151,6 +173,7 @@ namespace TiaPortalSourceBridge.Online
                 int end=i+1,start=requests[i].Address.Offset,limit=start+requests[i].Address.Size,db=requests[i].Address.Db;
                 while(end<requests.Length&&requests[end].Address.Db==db&&requests[end].Address.Offset+requests[end].Address.Size-start<=200)
                 {limit=Math.Max(limit,requests[end].Address.Offset+requests[end].Address.Size);end++;}
+                cancel.ThrowIfCancellationRequested();
                 try
                 {
                     byte[] bytes=connection.Read(db,start,limit-start);string timestamp=Stamp();
@@ -241,7 +264,7 @@ namespace TiaPortalSourceBridge.Online
                         }
                     }
                 }
-                catch(Exception ex){lock(gate){lastError="Test heartbeat failed; PLC watchdog expires within 5s: "+ex.Message;Disconnect();}}
+                catch(Exception ex){lock(gate){if (leaseCancel == cancel && sessionId == id) {lastError="Test heartbeat failed; PLC watchdog expires within 5s: "+ex.Message;Disconnect();}}}
                 finally
                 {
                     lock(gate)
@@ -255,14 +278,22 @@ namespace TiaPortalSourceBridge.Online
                             }
                             catch(Exception ex){lastError="Lease cleanup failed; PLC watchdog expires within 5s: "+ex.Message;Disconnect();}
                         }
+                        if (leaseCancel == cancel)
+                        {
+                            leaseUntil = DateTime.MinValue;
+                            leaseCancel = null;
+                        }
+                        lock (cancelGate) cancel.Dispose();
                     }
                 }
             });
         }
         private void StopLease()
         {
-            Task task;lock(gate){if(leaseCancel!=null)leaseCancel.Cancel();task=leaseTask;}
-            if(task!=null&&!task.Wait(35000))throw new TimeoutException("Test lease has not stopped; do not reconnect yet.");
+            Task task = leaseTask;
+            if (task == null || task.IsCompleted) return;
+            CancelSampling(Volatile.Read(ref leaseCancel));
+            if(!task.Wait(35000))throw new TimeoutException("Test lease has not stopped; do not reconnect yet.");
         }
         private object TraceRead(Dictionary<string,object> args)
         {
@@ -300,8 +331,11 @@ namespace TiaPortalSourceBridge.Online
             int interval=NumberBounded(args,"interval_ms",200,50,10000),duration=NumberBounded(args,"duration_seconds",300,1,1800);
             watchId=Guid.NewGuid().ToString("N");Directory.CreateDirectory(Path.Combine(root,"online-records"));
             watchFile=Path.Combine(root,"online-records",DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")+"-"+watchId+".jsonl");
-            watchNames=names;samples=changes=0;events.Clear();watchCancel=new CancellationTokenSource();var token=watchCancel.Token;
+            watchNames=names;samples=changes=0;events.Clear();
             File.WriteAllText(watchFile,json.Serialize(Map("kind","metadata","watch_id",watchId,"target",ip,"session_id",sessionId,"started_utc",Stamp(),"interval_ms",interval,"capture","sampled_changes","may_miss_fast_steps",true,"profile",profile.Name))+Environment.NewLine);
+            var cancel = new CancellationTokenSource();
+            watchCancel = cancel;
+            var token = cancel.Token;
             watchRunning=true;
             watchTask=Task.Run(delegate
             {
@@ -313,7 +347,7 @@ namespace TiaPortalSourceBridge.Online
                         lock(gate)
                         {
                             if(connection==null)throw new IOException("Online connection lost.");
-                            var sample=Read(names);samples++;
+                            var sample=ReadCore(names,token);samples++;
                             var all=(Dictionary<string,object>)sample["values"];var changed=new Dictionary<string,object>();
                             foreach(var pair in all)
                             {
@@ -328,8 +362,18 @@ namespace TiaPortalSourceBridge.Online
                         if(token.WaitHandle.WaitOne(interval))break;
                     }
                 }
+                catch (OperationCanceledException) { if (!token.IsCancellationRequested) throw; }
                 catch(Exception ex){lock(gate){lastError=ex.Message;try{AppendEvent(Map("kind","error","timestamp_utc",Stamp(),"error",ex.Message));}catch{}}}
-                finally{lock(gate){watchRunning=false;try{AppendEvent(Map("kind","stopped","timestamp_utc",Stamp(),"samples",samples));}catch{}}}
+                finally
+                {
+                    lock (gate)
+                    {
+                        watchRunning=false;
+                        try{AppendEvent(Map("kind","stopped","timestamp_utc",Stamp(),"samples",samples));}catch{}
+                        watchCancel=null;
+                        lock (cancelGate) cancel.Dispose();
+                    }
+                }
             });
             return Result("后台变化记录已启动；采样记录可能漏掉快速步骤，不能作为完整执行轨迹。",WatchState());
         }
@@ -338,12 +382,28 @@ namespace TiaPortalSourceBridge.Online
         private object WatchState(){return Map("watch_id",watchId,"running",watchRunning,"samples",samples,"events",changes,"file",watchFile,"names",watchNames,"capture","sampled_changes","may_miss_fast_steps",true);}
         private object Status(){return Map("connected",connection!=null,"transport",transportName,"target",ip,"rack",rack,"slot",slot,"target_mode_operator_supplied",targetMode,"session_id",sessionId,"connected_at_utc",connection==null?null:connectedAt.ToString("o"),"last_successful_read_utc",lastRead==DateTime.MinValue?null:lastRead.ToString("o"),"simulation_writes_enabled",connection!=null&&writesEnabled,"test_lease_expires_utc",leaseUntil==DateTime.MinValue?null:leaseUntil.ToString("o"),"profile",profile,"last_error",lastError,"watch",WatchState(),"limitations",new[]{"Standard absolute DB access only; optimized DBs are not supported by this driver.","No forcing, program download, CPU mode control, direct output write, or safety bypass.","Hardware and TCP sessions are read-only.","Target simulation classification requires operator confirmation; not automatically proven."});}
         private void Disconnect(){if(connection!=null){try{connection.Dispose();}catch{}connection=null;}writesEnabled=false;}
+        private void CancelSampling(CancellationTokenSource cancel)
+        {
+            if (cancel == null) return;
+            lock (cancelGate) try { cancel.Cancel(); } catch (ObjectDisposedException) { /* background task just finished */ }
+        }
         private void StopWatch()
         {
-            Task task;lock(gate){if(watchCancel!=null)watchCancel.Cancel();task=watchTask;}
-            if(task!=null&&!task.Wait(35000))throw new TimeoutException("Watch has not stopped; do not reconnect yet.");
+            Task task = watchTask;
+            if (task == null || task.IsCompleted) return;
+            CancelSampling(Volatile.Read(ref watchCancel));
+            if(!task.Wait(35000))throw new TimeoutException("Watch has not stopped; do not reconnect yet.");
         }
-        public void Dispose(){StopLease();StopWatch();lock(gate)Disconnect();}
+        public void Dispose()
+        {
+            lock (commands)
+            {
+                if (disposed) return;
+                disposed = true;
+                try { StopWatch(); }
+                finally { try { StopLease(); } finally { lock(gate) Disconnect(); } }
+            }
+        }
 
         public static object[] Definitions()
         {

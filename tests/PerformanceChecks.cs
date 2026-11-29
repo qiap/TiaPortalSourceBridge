@@ -56,7 +56,7 @@ internal static class PerformanceChecks
             Directory.CreateDirectory(Path.Combine(store.Root,"content"));
             File.WriteAllText(Path.Combine(store.Root,"content",hash+".json"),IndexJson.Serializer().Serialize(new IndexContent {hash=hash}));
             foreach(var e in catalog.objects)
-            {e.state="ready";e.content_hash=IndexJson.Hash(e.id);File.WriteAllText(Path.Combine(store.Root,"content",e.content_hash+".json"),IndexJson.Serializer().Serialize(new IndexContent {hash=e.content_hash}));}
+            {e.state="ready";e.content_hash=IndexJson.Hash(e.id);File.WriteAllText(Path.Combine(store.Root,"content",e.content_hash+".json"),IndexJson.Serializer().Serialize(new IndexContent {hash=e.content_hash,parser=ContentIndexer.ParserVersion,source_version="V17",object_name=e.name}));}
             store.MarkDirty(new[]{"bLoCk0"},"test");
             var status=Map(store.Status());Check(Number(status,"ready")==999,"case insensitive dirty state");Check(Number(status,"pending")==1,"pending count");
             var metricsResult=new Dictionary<string,object>();

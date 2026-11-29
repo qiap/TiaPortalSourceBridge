@@ -25,18 +25,15 @@ namespace TiaPortalSourceBridge.Web
         private readonly string _configPath;
         private readonly int _port;
         private readonly DateTime _startTime;
-        private readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
+        private static JavaScriptSerializer RequestJson() { return new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 }; }
         private volatile bool _running;
         private AppConfig _config;
 
-        private static List<Dictionary<string, string>> _cachedPlcList = null;
-        private static List<string> _cachedHmiList = null;
-        private static DateTime _lastPlcScan = DateTime.MinValue;
-        private static bool _isScanningPlcs = false;
         private static readonly object _plcLock = new object();
         private static DateTime _lastPortalScan = DateTime.MinValue;
         private static DateTime _lastSuccessfulPortalScan = DateTime.MinValue;
         private static IList<PortalProcessInfo> _cachedPortalProcs = new List<PortalProcessInfo>();
+        private readonly object selectionGate = new object();
         private static readonly object _portalLock = new object();
         private static bool _portalScanRunning;
         private static string _portalScanError = "";
@@ -58,7 +55,7 @@ namespace TiaPortalSourceBridge.Web
                         try { list=_portalDiscoveryReader(config); }catch(Exception ex){error=ex.Message;}
                         lock(_portalLock) {
                             // Failure is not evidence that the previously seen projects closed.
-                            if(list!=null){_cachedPortalProcs=list;_lastSuccessfulPortalScan=DateTime.UtcNow;}
+                            if(list!=null){PruneDisconnectedDevices(_cachedPortalProcs,list);_cachedPortalProcs=list;_lastSuccessfulPortalScan=DateTime.UtcNow;}
                             _portalScanError=error;_lastPortalScan=DateTime.UtcNow;_portalScanRunning=false;
                         }
                     });
@@ -119,86 +116,32 @@ namespace TiaPortalSourceBridge.Web
             catch { }
         }
 
-        // ???????????????:????????????,?????(???????),??????
         private static string CurrentBuildStamp()
         {
-            string exe = System.Reflection.Assembly.GetEntryAssembly().Location;
-            return exe.ToLowerInvariant() + "|" + File.GetLastWriteTimeUtc(exe).Ticks;
+            var assembly = typeof(WebServer).Assembly;
+            return assembly.Location.ToLowerInvariant() + "|" + assembly.ManifestModule.ModuleVersionId;
         }
 
-        private static string QueryRunningBuildStamp(int port)
+        private static Dictionary<string, object> RunningIdentity(int port)
         {
             try
             {
-                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/build");
-                req.Timeout = 1500;
-                using (var resp = (HttpWebResponse)req.GetResponse())
-                using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/build");
+                request.Timeout = request.ReadWriteTimeout = 1500;
+                request.AllowAutoRedirect = false;
+                using (var response = request.GetResponse())
+                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
                 {
-                    var map = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                    object v;
-                    return map != null && map.TryGetValue("stamp", out v) ? Convert.ToString(v) : "";
+                    char[] buffer = new char[4097];
+                    int read = reader.ReadBlock(buffer, 0, buffer.Length);
+                    if (read == buffer.Length) return null;
+                    return new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(new string(buffer,0,read));
                 }
             }
-            catch { return ""; } // ????? /api/build -> ????
-        }
-
-        private static void ReplaceStaleInstance(int port)
-        {
-            if (!IsPortResponding(port)) return;
-            if (string.Equals(QueryRunningBuildStamp(port), CurrentBuildStamp(), StringComparison.OrdinalIgnoreCase)) return;
-
-            try
-            {
-                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/shutdown");
-                req.Method = "POST"; req.ContentLength = 0; req.Timeout = 2000;
-                using (req.GetResponse()) { }
-            }
-            catch { }
-
-            for (int i = 0; i < 16 && IsPortResponding(port); i++) Thread.Sleep(500);
-            if (!IsPortResponding(port)) return;
-
-            // ?????????(?????? UAC ????):???????? web ??????
-            int self = Process.GetCurrentProcess().Id;
-            try
-            {
-                using (var searcher = new System.Management.ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'TiaPortalSourceBridge.exe'"))
-                {
-                    foreach (System.Management.ManagementObject mo in searcher.Get())
-                    {
-                        int pid = Convert.ToInt32(mo["ProcessId"]);
-                        string cmd = Convert.ToString(mo["CommandLine"]) ?? "";
-                        if (pid == self) continue;
-                        if (cmd.IndexOf(" web ", StringComparison.OrdinalIgnoreCase) < 0 && cmd.IndexOf(" dashboard ", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                        try
-                        {
-                            var kill = Process.Start(new ProcessStartInfo("taskkill.exe", "/PID " + pid + " /T /F") { CreateNoWindow = true, UseShellExecute = false });
-                            kill.WaitForExit(5000);
-                        }
-                        catch { }
-                    }
-                }
-            }
-            catch { }
-            for (int i = 0; i < 10 && IsPortResponding(port); i++) Thread.Sleep(300);
-        }
-        private static bool IsPortResponding(int port)
-        {
-            try
-            {
-                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/status");
-                req.Timeout = 600;
-                req.Method = "GET";
-                using (var resp = (HttpWebResponse)req.GetResponse())
-                {
-                    return resp.StatusCode == HttpStatusCode.OK;
-                }
-            }
-            catch
-            {
-                return false;
-            }
+            catch (WebException) { return null; }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
+            catch (IOException) { return null; }
         }
 
         public static int Start(string configPath, int preferredPort = 18980, bool openBrowser = true, bool hideConsole = false)
@@ -210,12 +153,18 @@ namespace TiaPortalSourceBridge.Web
 
             // 看板与 MCP 使用同一个启动入口：先确保后台有一个无窗口的 mcp-host，
             // 客户端配 args=["mcp-client"] 即可直接接入；已有宿主时这里什么都不做。
-            ReplaceStaleInstance(preferredPort);
-            McpHostProcess.StartIfNeeded(configPath);
-
-            // Reuse existing instance if preferredPort is already responding
-            if (IsPortResponding(preferredPort))
+            var identity = RunningIdentity(preferredPort);
+            if (identity != null && identity.ContainsKey("stamp"))
             {
+                object config;
+                if (!string.Equals(Convert.ToString(identity["stamp"]),CurrentBuildStamp(),StringComparison.OrdinalIgnoreCase) ||
+                    !identity.TryGetValue("config_path",out config) ||
+                    !string.Equals(Convert.ToString(config),Path.GetFullPath(configPath),StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Error.WriteLine("端口 " + preferredPort + " 已有其他版本或配置的看板。请在原看板完成任务后退出，或指定其他端口。");
+                    return 1;
+                }
+                McpHostProcess.StartIfNeeded(configPath);
                 if (openBrowser)
                 {
                     try
@@ -258,6 +207,8 @@ namespace TiaPortalSourceBridge.Web
                 return 1;
             }
 
+            try { McpHostProcess.StartIfNeeded(configPath); }
+            catch { server._listener.Close(); throw; }
             server._running = true;
             server.StartBrowserLifetime();
             string url = "http://localhost:" + port + "/";
@@ -290,6 +241,9 @@ namespace TiaPortalSourceBridge.Web
             return 0;
         }
 
+        private int pendingHttp;
+        private long rejectedHttp;
+
         private void ListenLoop()
         {
             while (_running)
@@ -297,7 +251,22 @@ namespace TiaPortalSourceBridge.Web
                 try
                 {
                     HttpListenerContext context = _listener.GetContext();
-                    ThreadPool.QueueUserWorkItem(state => ProcessRequest((HttpListenerContext)state), context);
+                    if (Interlocked.Increment(ref pendingHttp) > 64)
+                    {
+                        Interlocked.Decrement(ref pendingHttp);
+                        Interlocked.Increment(ref rejectedHttp);
+                        try
+                        {
+                            context.Response.Headers["Retry-After"] = "1";
+                            SendJson(context.Response,503,new {error="看板请求队列已满，本次请求未开始。",code="DASHBOARD_BUSY"});
+                        }
+                        catch (HttpListenerException) { context.Response.Abort(); }
+                        continue;
+                    }
+                    ThreadPool.QueueUserWorkItem(state => {
+                        try { ProcessRequest((HttpListenerContext)state); }
+                        finally { Interlocked.Decrement(ref pendingHttp); }
+                    },context);
                 }
                 catch (HttpListenerException)
                 {
@@ -318,7 +287,9 @@ namespace TiaPortalSourceBridge.Web
 
             try
             {
-                // CORS headers
+                if (request.HttpMethod == "POST" && !IsDashboardOrigin(request))
+                { SendJson(response,403,new {error="写入请求须来自本机看板。"});return; }
+                // Legacy read-only clients can continue using the existing GET endpoints.
                 response.Headers.Add("Access-Control-Allow-Origin", "*");
                 response.Headers.Add("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
                 response.Headers.Add("Access-Control-Allow-Headers", "Content-Type");
@@ -345,7 +316,11 @@ namespace TiaPortalSourceBridge.Web
 
                 if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
                 {
-                    HandleApi(context, path);
+                    if (request.HttpMethod == "POST" && (path.Equals("/api/plc/select", StringComparison.OrdinalIgnoreCase) || path.Equals("/api/project/switch", StringComparison.OrdinalIgnoreCase) || path.Equals("/api/project/select", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        lock (selectionGate) HandleApi(context, path);
+                    }
+                    else HandleApi(context, path);
                 }
                 else
                 {
@@ -489,385 +464,129 @@ namespace TiaPortalSourceBridge.Web
             return procs;
         }
 
-        private static List<Dictionary<string, string>> GetPlcsOffline(string rootDir, string projectPath)
+        private static readonly object catalogGate = new object();
+        private static string catalogProject;
+        private static ProjectIndexStore dashboardIndex;
+        private static T ReadIndex<T>(string project,Func<ProjectIndexStore,T> read)
         {
-            lock (_plcLock)
-            {
-                if (_cachedPlcList != null && _cachedPlcList.Count > 0)
-                {
-                    return _cachedPlcList;
+            lock(catalogGate) {
+                if(dashboardIndex==null || !PathsEqual(project,catalogProject)) {
+                    dashboardIndex=new ProjectIndexStore(project,PortalVersions.FromProjectPath(project));catalogProject=project;
                 }
+                return read(dashboardIndex);
             }
-
-            var result = new List<Dictionary<string, string>>();
-
-            // 1. From block-backups/*.meta.json (fast and authoritative)
-            string backupDir = Path.Combine(rootDir, "block-backups");
-            if (Directory.Exists(backupDir))
-            {
-                var metaFiles = Directory.GetFiles(backupDir, "*.meta.json")
-                    .Select(f => new FileInfo(f))
-                    .OrderByDescending(f => f.LastWriteTimeUtc)
-                    .Take(30);
-
-                foreach (var fi in metaFiles)
-                {
-                    try
-                    {
-                        var map = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(fi.FullName, Encoding.UTF8));
-                        if (map != null && map.ContainsKey("Plc"))
-                        {
-                            string metaProj = map.ContainsKey("ProjectPath") ? Convert.ToString(map["ProjectPath"]) : "";
-                            if (!string.IsNullOrEmpty(metaProj) && !PathsEqual(metaProj, projectPath))
-                            {
-                                continue;
-                            }
-                            string fullPlc = Convert.ToString(map["Plc"]);
-                            if (!string.IsNullOrWhiteSpace(fullPlc))
-                            {
-                                string cpu = ExtractCpuName(fullPlc);
-                                string station = ExtractStationName(fullPlc);
-                                string hw = DetectCpuHardwareType(projectPath, cpu);
-                                string order = DetectCpuOrderNumber(projectPath, cpu);
-                                string display = !string.IsNullOrEmpty(hw)
-                                    ? cpu + " [" + hw + "] (" + station + ")"
-                                    : FormatPlcDisplayName(fullPlc);
-                                if (!result.Any(r => r["fullName"] == fullPlc || r["cpuName"] == cpu))
-                                {
-                                    result.Add(new Dictionary<string, string>
-                                    {
-                                        { "displayName", display },
-                                        { "cpuName", cpu },
-                                        { "hardwareType", hw },
-                                        { "orderNumber", order },
-                                        { "stationName", station },
-                                        { "fullName", fullPlc }
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                }
-            }
-
-            // 2. From project index (.tia-source-index)
-            if (result.Count == 0 && !string.IsNullOrEmpty(projectPath))
-            {
-                string catFile = Path.Combine(Path.GetDirectoryName(projectPath), ".tia-source-index", Path.GetFileName(projectPath), "catalog.json");
-                if (File.Exists(catFile))
-                {
-                    try
-                    {
-                        string json = File.ReadAllText(catFile, Encoding.UTF8);
-                        IndexCatalog cat = IndexJson.Serializer().Deserialize<IndexCatalog>(json);
-                        if (cat != null && cat.objects != null)
-                        {
-                            var owners = cat.objects
-                                .Where(o => (o.kind == "plc.block" || o.kind == "plc.tags" || o.kind == "Block" || o.kind == "TagTable") && !string.IsNullOrWhiteSpace(o.owner))
-                                .Select(o => o.owner)
-                                .Distinct(StringComparer.OrdinalIgnoreCase);
-
-                            foreach (var owner in owners)
-                            {
-                                string cpu = ExtractCpuName(owner);
-                                string station = ExtractStationName(owner);
-                                string hw = DetectCpuHardwareType(projectPath, cpu);
-                                string order = DetectCpuOrderNumber(projectPath, cpu);
-                                string display = !string.IsNullOrEmpty(hw)
-                                    ? cpu + " [" + hw + "] (" + station + ")"
-                                    : FormatPlcDisplayName(owner);
-                                if (!result.Any(r => r["fullName"] == owner || r["cpuName"] == cpu))
-                                {
-                                    result.Add(new Dictionary<string, string>
-                                    {
-                                        { "displayName", display },
-                                        { "cpuName", cpu },
-                                        { "hardwareType", hw },
-                                        { "orderNumber", order },
-                                        { "stationName", station },
-                                        { "fullName", owner }
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                }
-            }
-
-            // 3. Fallback to direct PEData hardware scan if no index yet
-            if (result.Count == 0 && !string.IsNullOrEmpty(projectPath))
-            {
-                try
-                {
-                    string dir = Path.GetDirectoryName(projectPath);
-                    string peData = Path.Combine(dir, "System", "PEData.plf");
-                    if (File.Exists(peData))
-                    {
-                        string cpu = "PLC_CPU1513";
-                        string station = "S71500/ET200MP station_1";
-                        string hw = DetectCpuHardwareType(projectPath, cpu);
-                        string order = DetectCpuOrderNumber(projectPath, cpu);
-                        string display = !string.IsNullOrEmpty(hw)
-                            ? cpu + " [" + hw + "] (" + station + ")"
-                            : cpu;
-                        result.Add(new Dictionary<string, string>
-                        {
-                            { "displayName", display },
-                            { "cpuName", cpu },
-                            { "hardwareType", hw },
-                            { "orderNumber", order },
-                            { "stationName", station },
-                            { "fullName", station + " / " + cpu + " / " + cpu }
-                        });
-                    }
-                }
-                catch { }
-            }
-
-            lock (_plcLock)
-            {
-                if (result.Count > 0)
-                {
-                    _cachedPlcList = result;
-                }
-            }
-
-            return result;
         }
 
-        private static void TriggerLegacyPlcScanAsync(string configPath, string projectPath)
+        private static readonly object offlineDeviceGate = new object();
+        private static string offlineDeviceKey;
+        private static DateTime offlineDeviceUntil;
+        private static Lazy<List<Dictionary<string,string>>> offlineDevices;
+
+        private static List<Dictionary<string,string>> GetPlcsOffline(string rootDir,string project)
         {
-            lock (_plcLock)
-            {
-                if (_isScanningPlcs) return;
-                _isScanningPlcs = true;
+            if (string.IsNullOrWhiteSpace(project))return new List<Dictionary<string,string>>();
+            string directory=Path.GetDirectoryName(project), backups=Path.Combine(rootDir,"block-backups");
+            var catalog=new FileInfo(Path.Combine(directory,".tia-source-index",Path.GetFileName(project),"catalog.json"));
+            var hardware=new FileInfo(Path.Combine(directory,"System","PEData.plf"));
+            string key=project+"|"+backups+"|"+Directory.GetLastWriteTimeUtc(backups).Ticks+"|"+
+                (catalog.Exists?catalog.Length:0)+"|"+catalog.LastWriteTimeUtc.Ticks+"|"+hardware.LastWriteTimeUtc.Ticks;
+            Lazy<List<Dictionary<string,string>>> rows;
+            lock(offlineDeviceGate) {
+                if(offlineDeviceKey!=key || DateTime.UtcNow>=offlineDeviceUntil) {
+                    offlineDeviceKey=key; offlineDeviceUntil=DateTime.UtcNow.AddSeconds(30);
+                    offlineDevices=new Lazy<List<Dictionary<string,string>>>(()=>ReadOfflineDevices(project,catalog,backups));
+                }
+                rows=offlineDevices;
             }
-
-            ThreadPool.QueueUserWorkItem(state =>
-            {
-                try
-                {
-                    if (File.Exists(projectPath))
-                    {
-                        string exePath = System.Reflection.Assembly.GetEntryAssembly().Location;
-                        string rootDir = Path.GetDirectoryName(Path.GetFullPath(configPath));
-                        ProcessStartInfo psi = new ProcessStartInfo
-                        {
-                            FileName = exePath,
-                            Arguments = "list-plcs --project \"" + projectPath + "\" --config \"" + configPath + "\"",
-                            WorkingDirectory = rootDir,
-                            UseShellExecute = false,
-                            RedirectStandardOutput = true,
-                            RedirectStandardError = true,
-                            CreateNoWindow = true,
-                            StandardOutputEncoding = Encoding.UTF8,
-                            StandardErrorEncoding = Encoding.UTF8
-                        };
-
-                        var plcs = new List<Dictionary<string, string>>();
-                        var hmis = new List<string>();
-
-                        using (Process p = new Process())
-                        {
-                            p.StartInfo = psi;
-                            bool inPlc = false;
-                            bool inHmi = false;
-                            p.OutputDataReceived += (s, e) =>
-                            {
-                                if (e.Data == null) return;
-                                string trimmed = e.Data.Trim();
-                                if (trimmed.StartsWith("可用 PLC:", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    inPlc = true; inHmi = false; return;
-                                }
-                                if (trimmed.StartsWith("可用 HMI:", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    inPlc = false; inHmi = true; return;
-                                }
-                                if (trimmed.StartsWith("- "))
-                                {
-                                    string item = trimmed.Substring(2).Trim();
-                                    if (inPlc)
-                                    {
-                                        string cpu = ExtractCpuName(item);
-                                        string station = ExtractStationName(item);
-                                        string display = FormatPlcDisplayName(item);
-                                        plcs.Add(new Dictionary<string, string>
-                                        {
-                                            { "displayName", display },
-                                            { "cpuName", cpu },
-                                            { "stationName", station },
-                                            { "fullName", item }
-                                        });
-                                    }
-                                    else if (inHmi)
-                                    {
-                                        hmis.Add(item);
-                                    }
-                                }
-                            };
-
-                            p.Start();
-                            p.BeginOutputReadLine();
-                            p.BeginErrorReadLine();
-                            p.WaitForExit(10000);
-                        }
-
-                        lock (_plcLock)
-                        {
-                            if (plcs.Count > 0)
-                            {
-                                _cachedPlcList = plcs;
-                                _cachedHmiList = hmis;
-                                _lastPlcScan = DateTime.UtcNow;
-                            }
-                        }
-                    }
-                }
-                catch { }
-                finally
-                {
-                    lock (_plcLock) { _isScanningPlcs = false; }
-                }
-            });
+            return rows.Value;
         }
 
-        private static readonly Dictionary<string, string> _cpuHwCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        private static readonly Dictionary<string, string> _cpuOrderCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-        private static string DetectCpuHardwareType(string projectPath, string plcName)
+        private static List<Dictionary<string,string>> ReadOfflineDevices(string project,FileInfo catalog,string backups)
         {
-            if (string.IsNullOrEmpty(projectPath)) return "";
-            string key = projectPath + "::" + (plcName ?? "");
-            lock (_cpuHwCache)
-            {
-                if (_cpuHwCache.ContainsKey(key)) return _cpuHwCache[key];
-            }
+            var owners=new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase);
+            if(catalog.Exists) try {
+                var data=ReadIndex(project,store=>store.Load());
+                foreach(var row in data.objects)
+                    if(!string.IsNullOrWhiteSpace(row.owner) && row.kind != null && (row.kind.StartsWith("plc.",StringComparison.Ordinal) ||
+                        row.kind=="Block" || row.kind=="TagTable")) owners[row.owner]=true;
+            } catch(IOException) { } catch(InvalidOperationException) { } catch(ArgumentException) { }
+            if(Directory.Exists(backups))
+                foreach(var meta in new DirectoryInfo(backups).EnumerateFiles("*.meta.json").OrderByDescending(f=>f.LastWriteTimeUtc).Take(30))
+                    try {
+                        var data=IndexJson.Serializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(meta.FullName,Encoding.UTF8));
+                        string name=Text(data,"Plc");
+                        if(string.IsNullOrWhiteSpace(name) || !PathsEqual(Text(data,"ProjectPath"),project) || owners.ContainsKey(name)) continue;
+                        if(!owners.Keys.Any(owner=>PathsEqualName(ExtractCpuName(owner),name))) owners[name]=false;
+                    } catch(IOException) { } catch(InvalidOperationException) { } catch(ArgumentException) { }
+            return owners.Select(pair=>{
+                string cpu=ExtractCpuName(pair.Key),station=ExtractStationName(pair.Key);
+                var hint=HardwareHint(project,cpu);
+                return new Dictionary<string,string>{{"fullName",pair.Key},{"cpuName",cpu},{"stationName",station},
+                    {"displayName",hint[0]==""?FormatPlcDisplayName(pair.Key):cpu+" ["+hint[0]+"] ("+station+")"},
+                    {"hardwareType",hint[0]},{"orderNumber",hint[1]},{"evidence",pair.Value?"index":"backup"}};
+            }).ToList();
+        }
 
-            string result = "";
+        internal static Dictionary<string,string> ResolveDashboardPlc(List<Dictionary<string,string>> entries,string selected)
+        {
+            var exact=entries.Where(p=>PathsEqualName(p["fullName"],selected)).Take(2).ToArray();
+            if(exact.Length==1)return exact[0];
+            var aliases=entries.Where(p=>!string.IsNullOrWhiteSpace(selected) && (PathsEqualName(p["cpuName"],selected) ||
+                PathsEqualName(p["displayName"],selected) || PathsEqualName(p["stationName"],selected))).Take(2).ToArray();
+            if(aliases.Length==1)return aliases[0];
+            return string.IsNullOrWhiteSpace(selected) && entries.Count==1 && TextEvidenceAllowsDefault(entries[0]) ? entries[0] : null;
+        }
+
+        private static bool TextEvidenceAllowsDefault(Dictionary<string,string> entry)
+        { string evidence; return !entry.TryGetValue("evidence",out evidence) || evidence!="backup"; }
+
+        private static bool PathsEqualName(string a,string b)
+        { return string.Equals(a,b,StringComparison.OrdinalIgnoreCase); }
+
+        private static readonly object hardwareHintGate = new object();
+        private static readonly Dictionary<string,string[]> hardwareHints = new Dictionary<string,string[]>(StringComparer.OrdinalIgnoreCase);
+
+        // Offline PEData contains hints only. Never infer a PLC identity from an unrelated device or the file's existence.
+        private static string[] HardwareHint(string project,string plc)
+        {
+            if (string.IsNullOrWhiteSpace(project) || string.IsNullOrWhiteSpace(plc) || plc.Length > 512) return new[]{"",""};
             try
             {
-                string projDir = Path.GetDirectoryName(projectPath);
-                string peData = Path.Combine(projDir, "System", "PEData.plf");
-                if (File.Exists(peData))
+                var file = new FileInfo(Path.Combine(Path.GetDirectoryName(project),"System","PEData.plf"));
+                if (!file.Exists) return new[]{"",""};
+                string key = file.FullName + "|" + file.Length + "|" + file.LastWriteTimeUtc.Ticks + "|" + plc;
+                string[] hint;
+                lock(hardwareHintGate) if(hardwareHints.TryGetValue(key,out hint)) return hint;
+                hint = new[]{"",""};
+                using(var stream = new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
+                using(var reader = new StreamReader(stream,Encoding.GetEncoding(28591),false,32768))
                 {
-                    byte[] bytes;
-                    using (var fs = new FileStream(peData, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    var buffer = new char[32768]; int count;
+                    string carry="";
+                    while ((count=reader.ReadBlock(buffer,0,buffer.Length))>0)
                     {
-                        bytes = new byte[fs.Length];
-                        fs.Read(bytes, 0, (int)fs.Length);
-                    }
-                    string latin = Encoding.GetEncoding("ISO-8859-1").GetString(bytes);
-
-                    if (!string.IsNullOrEmpty(plcName))
-                    {
-                        int idx = latin.IndexOf(plcName);
-                        while (idx >= 0)
+                        string chunk=carry+new string(buffer,0,count);
+                        int offset=0,hit;
+                        while ((hit=chunk.IndexOf(plc,offset,StringComparison.OrdinalIgnoreCase))>=0)
                         {
-                            int chunkLen = Math.Min(600, latin.Length - idx);
-                            string chunk = latin.Substring(idx, chunkLen);
-                            Match mHw = Regex.Match(chunk, @"CPU[\/](CPU_[A-Za-z0-9_]+)[\/]MDD_([A-Za-z0-9_\-]+)");
-                            if (mHw.Success)
-                            {
-                                string raw = mHw.Groups[1].Value;
-                                string fmt = raw.Replace("CPU_", "CPU ").Replace('_', '-');
-                                if (fmt.EndsWith("-PN")) fmt = fmt.Substring(0, fmt.Length - 3) + " PN";
-                                result = fmt;
-                                break;
-                            }
-                            idx = latin.IndexOf(plcName, idx + plcName.Length);
+                            string near=chunk.Substring(hit,Math.Min(600,chunk.Length-hit));
+                            // A match at the chunk boundary could be partial; defer it until the next pass.
+                            if(near.Length<600 && reader.Peek()>=0) break;
+                            var model=Regex.Match(near,@"CPU/(CPU_[A-Za-z0-9_]+)/MDD_");
+                            var order=Regex.Match(near,@"MDD_([0-9A-Z]{3,5}[0-9A-Z\-]{6,16})");
+                            if(hint[0]=="" && model.Success) hint[0]=model.Groups[1].Value.Replace("CPU_","CPU ").Replace('_','-').Replace("-PN"," PN");
+                            if(hint[1]=="" && order.Success) hint[1]=order.Groups[1].Value.Replace("6ES7","6ES7 ");
+                            offset=hit+plc.Length;
                         }
-                    }
-
-                    if (string.IsNullOrEmpty(result))
-                    {
-                        Match mHw = Regex.Match(latin, @"CPU[\/](CPU_[A-Za-z0-9_]+)[\/]MDD_([A-Za-z0-9_\-]+)");
-                        if (mHw.Success)
-                        {
-                            string raw = mHw.Groups[1].Value;
-                            string fmt = raw.Replace("CPU_", "CPU ").Replace('_', '-');
-                            if (fmt.EndsWith("-PN")) fmt = fmt.Substring(0, fmt.Length - 3) + " PN";
-                            result = fmt;
-                        }
-                    }
-
-                    if (string.IsNullOrEmpty(result))
-                    {
-                        string order = DetectCpuOrderNumber(projectPath, plcName);
-                        if (!string.IsNullOrEmpty(order))
-                        {
-                            if (order.Contains("511-1") || order.Contains("511")) result = "CPU 1511-1 PN";
-                            else if (order.Contains("512-1") || order.Contains("512")) result = "CPU 1512-1 PN";
-                            else if (order.Contains("513-1") || order.Contains("513")) result = "CPU 1513-1 PN";
-                            else if (order.Contains("515-2") || order.Contains("515")) result = "CPU 1515-2 PN";
-                            else if (order.Contains("516-3") || order.Contains("516")) result = "CPU 1516-3 PN/DP";
-                            else if (order.Contains("517-3") || order.Contains("517")) result = "CPU 1517-3 PN/DP";
-                            else if (order.Contains("518-4") || order.Contains("518")) result = "CPU 1518-4 PN/DP";
-                        }
+                        if(hint[0]!="" && hint[1]!="")break;
+                        carry=chunk.Substring(Math.Max(0,chunk.Length-600-plc.Length));
                     }
                 }
+                lock(hardwareHintGate) { if(hardwareHints.Count>=32) hardwareHints.Clear(); hardwareHints[key]=hint; }
+                return hint;
             }
-            catch { }
-
-            lock (_cpuHwCache) { _cpuHwCache[key] = result; }
-            return result;
-        }
-
-        private static string DetectCpuOrderNumber(string projectPath, string plcName)
-        {
-            if (string.IsNullOrEmpty(projectPath)) return "";
-            string key = projectPath + "::" + (plcName ?? "");
-            lock (_cpuOrderCache)
-            {
-                if (_cpuOrderCache.ContainsKey(key)) return _cpuOrderCache[key];
-            }
-
-            string result = "";
-            try
-            {
-                string projDir = Path.GetDirectoryName(projectPath);
-                string peData = Path.Combine(projDir, "System", "PEData.plf");
-                if (File.Exists(peData))
-                {
-                    byte[] bytes;
-                    using (var fs = new FileStream(peData, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                    {
-                        bytes = new byte[fs.Length];
-                        fs.Read(bytes, 0, (int)fs.Length);
-                    }
-                    string latin = Encoding.GetEncoding("ISO-8859-1").GetString(bytes);
-                    if (!string.IsNullOrEmpty(plcName))
-                    {
-                        int idx = latin.IndexOf(plcName);
-                        while (idx >= 0)
-                        {
-                            int chunkLen = Math.Min(600, latin.Length - idx);
-                            string chunk = latin.Substring(idx, chunkLen);
-                            Match mHw = Regex.Match(chunk, @"MDD_([0-9A-Z]{3,5}[0-9A-Z\-]{6,16})");
-                            if (mHw.Success)
-                            {
-                                string order = mHw.Groups[1].Value;
-                                if (order.StartsWith("6ES7"))
-                                {
-                                    result = "6ES7 " + order.Substring(4);
-                                }
-                                else
-                                {
-                                    result = order;
-                                }
-                                break;
-                            }
-                            idx = latin.IndexOf(plcName, idx + plcName.Length);
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            lock (_cpuOrderCache) { _cpuOrderCache[key] = result; }
-            return result;
+            catch(IOException) { return new[]{"",""}; }
+            catch(UnauthorizedAccessException) { return new[]{"",""}; }
         }
 
         private static string ExtractCpuName(string fullName)
@@ -912,11 +631,10 @@ namespace TiaPortalSourceBridge.Web
             string method = request.HttpMethod.ToUpperInvariant();
 
             string rootDir = Path.GetDirectoryName(_configPath);
-            RecentSettings recent = RecentSettings.Load(rootDir);
 
             if ((path == "/api/browser/heartbeat" || path == "/api/browser/release") && method == "POST")
             {
-                var payload = _json.Deserialize<Dictionary<string, object>>(ReadBody(request));
+                var payload = RequestJson().Deserialize<Dictionary<string, object>>(ReadBody(request));
                 string clientId = payload != null && payload.ContainsKey("client_id") ? Convert.ToString(payload["client_id"]) : "";
                 string pageId = payload != null && payload.ContainsKey("page_id") ? Convert.ToString(payload["page_id"]) : clientId;
                 if (clientId.Length < 8 || clientId.Length > 128) { SendJson(response, 400, new { error = "Invalid browser client" }); return; }
@@ -932,7 +650,7 @@ namespace TiaPortalSourceBridge.Web
 
             if (path.Equals("/api/build", StringComparison.OrdinalIgnoreCase))
             {
-                SendJson(response, 200, new Dictionary<string, object> { { "stamp", CurrentBuildStamp() } });
+                SendJson(response, 200, new Dictionary<string, object> { { "stamp", CurrentBuildStamp() }, { "config_path", _configPath } });
                 return;
             }
 
@@ -951,26 +669,29 @@ namespace TiaPortalSourceBridge.Web
                 IList<PortalProcessInfo> runningPortals;object discoveryState;
                 lock(_portalLock) { runningPortals=GetRunningProjectsCached(_config, forceRefresh);discoveryState=PortalDiscoveryState(); }
 
+                var recent = RecentSettings.Load(rootDir);
                 string activeProject = !string.IsNullOrWhiteSpace(recent.LastProjectPath) ? recent.LastProjectPath : _config.ProjectPath;
 
                 // Live Project Auto-adaptation:
                 var openLiveProjects = runningPortals.Where(p => !string.IsNullOrEmpty(p.ProjectPath)).ToList();
-                if (openLiveProjects.Count > 0)
+                if (openLiveProjects.Count == 1 && !File.Exists(activeProject))
                 {
-                    string currentLive = openLiveProjects.Any(p => PathsEqual(p.ProjectPath, activeProject))
-                        ? activeProject : openLiveProjects[0].ProjectPath;
-                    if (!PathsEqual(_lastDetectedLiveProject, currentLive))
+                    lock (selectionGate)
                     {
-                        // Detected a newly opened project in TIA Portal (or first startup)
-                        _lastDetectedLiveProject = currentLive;
-                        if (!PathsEqual(activeProject, currentLive))
+                        // A manual selection may have completed while discovery was running.
+                        recent = RecentSettings.Load(rootDir);
+                        activeProject = string.IsNullOrWhiteSpace(recent.LastProjectPath) ? _config.ProjectPath : recent.LastProjectPath;
+                        string currentLive = openLiveProjects[0].ProjectPath;
+                        if (!File.Exists(activeProject) && !PathsEqual(_lastDetectedLiveProject, currentLive))
                         {
-                            activeProject = currentLive;
-                            recent.LastProjectPath = activeProject;
-                            recent.AddRecentProject(activeProject);
+                            _lastDetectedLiveProject = currentLive;
+                            recent.LastPlcName = "";
+                            recent.LastProjectPath = currentLive;
+                            recent.AddRecentProject(currentLive);
                             recent.Save();
-                            _config.OverrideProject(activeProject, true);
-                            lock (_plcLock) { _cachedPlcList = null; }
+                            _config.PlcName = "";
+                            _config.OverrideProject(currentLive, true);
+                            activeProject = currentLive;
                         }
                     }
                 }
@@ -1049,38 +770,27 @@ namespace TiaPortalSourceBridge.Web
                 var availablePlcs = GetPlcsFast(rootDir, activeProject);
 
                 string currentPlc = !string.IsNullOrWhiteSpace(recent.LastPlcName) ? recent.LastPlcName : _config.PlcName;
-                string currentStation = "";
-                string currentHw = DetectCpuHardwareType(activeProject, currentPlc);
-                string currentOrder = DetectCpuOrderNumber(activeProject, currentPlc);
+                string currentStation = "", targetPlc = "";
+                string currentHw = "";
+                string currentOrder = "";
                 string currentDisplay = !string.IsNullOrEmpty(currentHw) ? currentPlc + " [" + currentHw + "]" : currentPlc;
                 bool liveProject = openLiveProjects.Any(p => PathsEqual(p.ProjectPath, activeProject));
-                if (liveProject) { currentHw = ""; currentOrder = ""; }
                 if (liveProject && availablePlcs.Count == 0) { currentPlc = ""; currentDisplay = "正在实时读取 PLC…"; }
 
                 if (availablePlcs.Count > 0)
                 {
-                    var matched = availablePlcs.FirstOrDefault(p => string.Equals(p["fullName"], currentPlc, StringComparison.OrdinalIgnoreCase)) ?? availablePlcs.FirstOrDefault(p =>
-                        string.Equals(p["cpuName"], currentPlc, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(p["displayName"], currentPlc, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(p["fullName"], currentPlc, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(p["stationName"], currentPlc, StringComparison.OrdinalIgnoreCase));
-
+                    var matched = ResolveDashboardPlc(availablePlcs,currentPlc);
                     if (matched != null)
                     {
+                        targetPlc = matched["fullName"];
                         currentPlc = matched["cpuName"];
                         currentStation = matched["stationName"];
                         currentDisplay = matched["displayName"];
-                        if (liveProject) { currentHw = matched.ContainsKey("hardwareType") ? matched["hardwareType"] : ""; currentOrder = matched.ContainsKey("orderNumber") ? matched["orderNumber"] : ""; }
+                        currentHw = matched["hardwareType"];
+                        currentOrder = matched["orderNumber"];
                     }
-                    else
-                    {
-                        currentPlc = availablePlcs[0]["cpuName"];
-                        currentStation = availablePlcs[0]["stationName"];
-                        currentDisplay = availablePlcs[0]["displayName"];
-                        if (liveProject) { currentHw = availablePlcs[0].ContainsKey("hardwareType") ? availablePlcs[0]["hardwareType"] : ""; currentOrder = availablePlcs[0].ContainsKey("orderNumber") ? availablePlcs[0]["orderNumber"] : ""; }
-                        recent.LastPlcName = currentPlc;
-                        recent.Save();
-                    }
+                    else { currentPlc = ""; currentDisplay = "请选择目标 PLC"; }
+
                 }
 
                 int backupCount = 0;
@@ -1106,8 +816,6 @@ namespace TiaPortalSourceBridge.Web
                     hasIndex = File.Exists(indexPath);
                 }
 
-                var exactTargets = availablePlcs.Where(p => p["cpuName"] == currentPlc && p["stationName"] == currentStation).ToArray();
-                string targetPlc = exactTargets.Length == 1 ? exactTargets[0]["fullName"] : "";
                 var status = new Dictionary<string, object>
                 {
                     { "tool_name", "TIA Portal Source Bridge" },
@@ -1116,6 +824,7 @@ namespace TiaPortalSourceBridge.Web
                     { "browser_clients", BrowserClientCount() },
                     { "tool_count", _dashboardToolCount },
                     { "portal_discovery", discoveryState },
+                    { "dashboard_requests", new { pending=Volatile.Read(ref pendingHttp), capacity=64, rejected=Interlocked.Read(ref rejectedHttp) } },
                     { "uptime_seconds", (int)(DateTime.UtcNow - _startTime).TotalSeconds },
                     { "config_path", _configPath },
                     { "project_path", activeProject },
@@ -1127,7 +836,7 @@ namespace TiaPortalSourceBridge.Web
                     { "plc_station", currentStation },
                     { "plc_display", currentDisplay },
                     { "available_plcs", availablePlcs },
-                    { "available_hmis", _cachedHmiList ?? new List<string>() },
+                    { "available_hmis", HmisFor(activeProject) },
                     { "source_directory", _config.SourceDirectory },
                     { "tia_portal_version", detectedVersion },
                     { "detected_version", detectedVersion },
@@ -1152,12 +861,13 @@ namespace TiaPortalSourceBridge.Web
 
             if (path.Equals("/api/plcs", StringComparison.OrdinalIgnoreCase))
             {
+                var recent = RecentSettings.Load(rootDir);
                 string activeProject = !string.IsNullOrWhiteSpace(recent.LastProjectPath) ? recent.LastProjectPath : _config.ProjectPath;
                 bool force = string.Equals(GetQueryParam(request, "refresh"), "true", StringComparison.OrdinalIgnoreCase);
 
                 if (force)
                 {
-                    lock (_plcLock) { _projectPlcsCache.Remove(activeProject); }
+                    lock (_plcLock) { _projectPlcsCache.Remove(activeProject); ScanRetryAfter.Remove(activeProject); }
                     TriggerPlcScanAsync(_configPath, activeProject);
                 }
 
@@ -1165,7 +875,7 @@ namespace TiaPortalSourceBridge.Web
                 SendJson(response, 200, new Dictionary<string, object>
                 {
                     { "plcs", plcs },
-                    { "hmis", _cachedHmiList ?? new List<string>() }
+                    { "hmis", HmisFor(activeProject) }
                 });
                 return;
             }
@@ -1173,11 +883,19 @@ namespace TiaPortalSourceBridge.Web
             if (path.Equals("/api/plc/select", StringComparison.OrdinalIgnoreCase) && method == "POST")
             {
                 string body = ReadBody(request);
-                var map = _json.Deserialize<Dictionary<string, object>>(body);
+                var map = RequestJson().Deserialize<Dictionary<string, object>>(body);
                 string newPlc = map != null && map.ContainsKey("plc_name") ? Convert.ToString(map["plc_name"]) : "";
 
-                if (!string.IsNullOrWhiteSpace(newPlc))
+                var recent = RecentSettings.Load(rootDir);
+                string active = !string.IsNullOrWhiteSpace(recent.LastProjectPath) ? recent.LastProjectPath : _config.ProjectPath;
+                string expected = Text(map,"project_path");
+                if(!string.IsNullOrWhiteSpace(expected) && !PathsEqual(active,expected)) {
+                    SendJson(response,409,new {error="工程已切换，请重新选择 PLC。"}); return;
+                }
+                var selected=ResolveDashboardPlc(GetPlcsFast(rootDir,active),newPlc);
+                if (!string.IsNullOrWhiteSpace(newPlc) && selected!=null)
                 {
+                    newPlc=selected["fullName"];
                     recent.LastPlcName = newPlc;
                     recent.Save();
                     _config.PlcName = newPlc;
@@ -1191,6 +909,7 @@ namespace TiaPortalSourceBridge.Web
             if (path.Equals("/api/projects", StringComparison.OrdinalIgnoreCase))
             {
                 var projects = new List<Dictionary<string, object>>();
+                var recent = RecentSettings.Load(rootDir);
                 string activeProject = !string.IsNullOrWhiteSpace(recent.LastProjectPath) ? recent.LastProjectPath : _config.ProjectPath;
 
                 if (!string.IsNullOrWhiteSpace(activeProject))
@@ -1222,7 +941,7 @@ namespace TiaPortalSourceBridge.Web
             if (path.Equals("/api/project/refresh", StringComparison.OrdinalIgnoreCase))
             {
                 lock (_portalLock) { _lastPortalScan = DateTime.MinValue; }
-                lock (_plcLock) { _cachedPlcList = null; _cachedHmiList = null; _projectPlcsCache.Clear(); ProjectHmis.Clear(); }
+                lock (_plcLock) { _projectPlcsCache.Clear(); ProjectHmis.Clear(); }
                 SendJson(response, 200, new Dictionary<string, object> { { "success", true }, { "message", "已刷新工程与博途状态缓存" } });
                 return;
             }
@@ -1230,7 +949,7 @@ namespace TiaPortalSourceBridge.Web
             if ((path.Equals("/api/project/switch", StringComparison.OrdinalIgnoreCase) || path.Equals("/api/project/select", StringComparison.OrdinalIgnoreCase)) && method == "POST")
             {
                 string body = ReadBody(request);
-                var map = _json.Deserialize<Dictionary<string, object>>(body);
+                var map = RequestJson().Deserialize<Dictionary<string, object>>(body);
                 string newPath = map != null && map.ContainsKey("project_path") ? Convert.ToString(map["project_path"]) : "";
 
                 if (string.IsNullOrWhiteSpace(newPath) || !File.Exists(newPath))
@@ -1239,13 +958,14 @@ namespace TiaPortalSourceBridge.Web
                     return;
                 }
 
+                var recent = RecentSettings.Load(rootDir);
+                if (!PathsEqual(recent.LastProjectPath,newPath)) { recent.LastPlcName=""; _config.PlcName=""; }
                 recent.LastProjectPath = Path.GetFullPath(newPath);
                 _lastDetectedLiveProject = recent.LastProjectPath;
                 recent.AddRecentProject(recent.LastProjectPath);
                 recent.Save();
                 _config.OverrideProject(newPath, true);
 
-                lock (_plcLock) { _cachedPlcList = null; }
 
                 SendJson(response, 200, new Dictionary<string, object>
                 {
@@ -1272,7 +992,7 @@ namespace TiaPortalSourceBridge.Web
                     object result = path == "/api/backups" ? (object)SnapshotDiff.List(backupDir, project, plc) :
                         SnapshotDiff.Compare(backupDir, GetQueryParam(request, "backup"), project, plc, AppConfig.DetectProjectVersion(project));
                     // Validate before committing response headers; never send a truncated comparison.
-                    if (Encoding.UTF8.GetByteCount(_json.Serialize(result)) > 32 * 1024 * 1024) throw new InvalidOperationException("对比结果超过 32 MiB，请缩小对象。");
+                    if (Encoding.UTF8.GetByteCount(RequestJson().Serialize(result)) > 32 * 1024 * 1024) throw new InvalidOperationException("对比结果超过 32 MiB，请缩小对象。");
                     SendJson(response, 200, result);
                 } catch (Exception ex) { SendJson(response, 409, new { error = "对比不可用：" + ex.Message }); }
                 return;
@@ -1280,6 +1000,7 @@ namespace TiaPortalSourceBridge.Web
 
             if (path.Equals("/api/index/summary", StringComparison.OrdinalIgnoreCase))
             {
+                var recent = RecentSettings.Load(rootDir);
                 string activeProject = !string.IsNullOrWhiteSpace(recent.LastProjectPath) ? recent.LastProjectPath : _config.ProjectPath;
                 if (string.IsNullOrWhiteSpace(activeProject))
                 {
@@ -1301,8 +1022,7 @@ namespace TiaPortalSourceBridge.Web
 
                 try
                 {
-                    var store = new ProjectIndexStore(activeProject, PortalVersions.FromProjectPath(activeProject));
-                    SendJson(response, 200, store.DashboardSummary());
+                    SendJson(response, 200, ReadIndex(activeProject, store=>store.DashboardSummary()));
                 }
                 catch (Exception ex)
                 {
@@ -1316,6 +1036,7 @@ namespace TiaPortalSourceBridge.Web
                 string query = GetQueryParam(request, "q").Trim();
                 string kindFilter = GetQueryParam(request, "kind").Trim();
 
+                var recent = RecentSettings.Load(rootDir);
                 string activeProject = !string.IsNullOrWhiteSpace(recent.LastProjectPath) ? recent.LastProjectPath : _config.ProjectPath;
                 string catalogPath = Path.Combine(Path.GetDirectoryName(activeProject), ".tia-source-index", Path.GetFileName(activeProject), "catalog.json");
 
@@ -1327,21 +1048,7 @@ namespace TiaPortalSourceBridge.Web
 
                 try
                 {
-                    string jsonText = File.ReadAllText(catalogPath, Encoding.UTF8);
-                    IndexCatalog catalog = _json.Deserialize<IndexCatalog>(jsonText);
-                    var list = catalog.objects ?? new List<IndexEntry>();
-
-                    var filtered = list.Where(item =>
-                    {
-                        if (!string.IsNullOrEmpty(kindFilter) && !string.Equals(item.kind, kindFilter, StringComparison.OrdinalIgnoreCase))
-                            return false;
-                        if (string.IsNullOrEmpty(query))
-                            return true;
-                        return (item.name != null && item.name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
-                            || (item.group != null && item.group.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
-                            || (item.owner != null && item.owner.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
-                    }).Take(150).ToList();
-
+                    var filtered=ReadIndex(activeProject,store=>store.DashboardSearch(query,kindFilter));
                     SendJson(response, 200, filtered);
                 }
                 catch (Exception ex)
@@ -1397,7 +1104,7 @@ namespace TiaPortalSourceBridge.Web
             {
                 if (shutdownRequested) { SendJson(response, 503, new { error = "看板正在退出，不能开始新任务。" }); return; }
                 string body = ReadBody(request);
-                var map = _json.Deserialize<Dictionary<string, object>>(body);
+                var map = RequestJson().Deserialize<Dictionary<string, object>>(body);
                 string action = map != null && map.ContainsKey("action") ? Convert.ToString(map["action"]) : "";
 
                 if (!new[] { "trust", "build-index", "export", "import", "compile" }.Contains(action))
@@ -1459,9 +1166,31 @@ namespace TiaPortalSourceBridge.Web
             if (!File.Exists(filePath)) return "";
             try
             {
-                string[] lines = File.ReadAllLines(filePath, Encoding.UTF8);
-                if (lines.Length <= lineCount) return string.Join("\n", lines);
-                return string.Join("\n", lines.Skip(lines.Length - lineCount));
+                const int maxBytes = 128 * 1024;
+                using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    long length = stream.Length;
+                    var bytes = new byte[(int)Math.Min(length, maxBytes)];
+                    stream.Position = length - bytes.Length;
+                    int count = 0, read;
+                    while (count < bytes.Length && (read = stream.Read(bytes, count, bytes.Length-count)) > 0) count += read;
+                    // The snapshot may start inside a multibyte character or a partial line.
+                    int start = 0;
+                    while (start < count && (bytes[start] & 0xc0) == 0x80) start++;
+                    var lines = new Queue<string>(lineCount);
+                    bool lostFirstLine=false;
+                    using (var reader = new StringReader(Encoding.UTF8.GetString(bytes,start,count-start).TrimStart('\uFEFF')))
+                    {
+                        string line;
+                        while ((line = reader.ReadLine()) != null)
+                        {
+                            if (lines.Count == lineCount) {lines.Dequeue();lostFirstLine=true;}
+                            lines.Enqueue(line);
+                        }
+                    }
+                    string text = string.Join("\n", lines);
+                    return length > maxBytes && !lostFirstLine ? "[显示末尾 128 KiB]\n" + text : text;
+                }
             }
             catch (Exception ex)
             {
@@ -1473,7 +1202,7 @@ namespace TiaPortalSourceBridge.Web
         {
             response.StatusCode = statusCode;
             response.ContentType = "application/json; charset=utf-8";
-            string text = _json.Serialize(data);
+            string text = RequestJson().Serialize(data);
             byte[] bytes = Encoding.UTF8.GetBytes(text);
             response.ContentLength64 = bytes.Length;
             response.OutputStream.Write(bytes, 0, bytes.Length);

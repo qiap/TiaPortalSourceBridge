@@ -1,30 +1,95 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using PlcsimS7online;
 
-// x86 worker isolates Siemens' installed 32-bit S7ONLINE DLL from the x64 MCP host.
+// Only one job is negotiated. Replies from a completed request cannot release the next caller.
+internal sealed class WorkerReplies
+{
+    private readonly object gate = new object();
+    private TaskCompletionSource<byte[]> pending;
+    private int? reference;
+    private string failure;
+    private bool connected;
+
+    internal Task<byte[]> Begin(int? pduReference)
+    {
+        lock (gate)
+        {
+            if (failure != null) throw new InvalidOperationException(failure);
+            if (pending != null && !pending.Task.IsCompleted) throw new InvalidOperationException("S7ONLINE request in progress.");
+            if (pduReference.HasValue != connected) throw new InvalidOperationException("S7ONLINE session state changed.");
+            reference = pduReference;
+            pending = new TaskCompletionSource<byte[]>();
+            return pending.Task;
+        }
+    }
+    internal bool IsPending(Task<byte[]> task)
+    {
+        lock (gate) return failure == null && pending != null && pending.Task == task && !task.IsCompleted;
+    }
+    internal void Connected()
+    {
+        lock (gate)
+        {
+            if (failure != null || pending == null || reference.HasValue || connected) return;
+            connected = true;
+            pending.TrySetResult(null);
+        }
+    }
+    internal void AcceptPdu(byte[] pdu)
+    {
+        lock (gate)
+        {
+            if (failure != null || !connected || pending == null || !reference.HasValue) return;
+            if (pdu == null || pdu.Length < 6 || pdu[0] != 0x32 || pdu[1] != 3)
+            {
+                Fail("Malformed S7ONLINE response.");
+                return;
+            }
+            if (((pdu[4] << 8) | pdu[5]) == reference.Value) pending.TrySetResult(pdu);
+        }
+    }
+    internal void Fail(string reason)
+    {
+        lock (gate)
+        {
+            if (failure == null) failure = String.IsNullOrEmpty(reason) ? "S7ONLINE worker disconnected." : reason;
+            if (pending != null) pending.TrySetResult(null);
+        }
+    }
+    internal byte[] Wait(Task<byte[]> task, int milliseconds)
+    {
+        bool completed = task.Wait(milliseconds);
+        lock (gate)
+        {
+            if (!completed && !task.IsCompleted)
+            {
+                Fail("S7ONLINE response timeout. Reconnect and read the current state.");
+                throw new TimeoutException(failure);
+            }
+            if (failure != null) throw new InvalidOperationException(failure);
+            return task.Result;
+        }
+    }
+}
+
 internal static class OnlineWorker
 {
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    private static readonly WorkerReplies replies = new WorkerReplies();
     private static PlcS7onlineMsgPumpS7 pump;
     private static Thread thread;
-    private static readonly AutoResetEvent responseReady = new AutoResetEvent(false);
-    private static byte[] response;
-    private static string error;
-    private static bool connected;
 
     [STAThread]
     private static int Main()
     {
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
-        JavaScriptSerializer json = new JavaScriptSerializer();
+        var json = new JavaScriptSerializer();
         string line;
         try
         {
@@ -37,84 +102,75 @@ internal static class OnlineWorker
                     object value;
                     if (op == "connect")
                     {
-                        if (pump != null) throw new InvalidOperationException("Worker already connected; create a fresh worker.");
+                        if (thread != null) throw new InvalidOperationException("Use a fresh S7ONLINE worker to reconnect.");
                         IPAddress ip = IPAddress.Parse(Convert.ToString(args["ip"]));
                         int rack = Convert.ToInt32(args["rack"]), slot = Convert.ToInt32(args["slot"]);
-                        var started = new ManualResetEvent(false);
+                        var pending = replies.Begin(null);
                         thread = new Thread(delegate()
                         {
                             try
                             {
-                                pump = new PlcS7onlineMsgPumpS7(ip, rack, slot);
-                                IntPtr handle = pump.Handle;
-                                pump.eventOnDataFromPlcsimReceived += OnResponse;
-                                started.Set();
-                                pump.Run();
+                                using (var window = new PlcS7onlineMsgPumpS7(ip, rack, slot))
+                                {
+                                    Interlocked.Exchange(ref pump, window);
+                                    IntPtr handle = window.Handle;
+                                    window.eventOnDataFromPlcsimReceived += OnResponse;
+                                    window.BeginInvoke(new Action(delegate { if (replies.IsPending(pending)) window.Connect(); }));
+                                    window.Run();
+                                }
                             }
-                            catch (Exception ex) { error = ex.Message; started.Set(); responseReady.Set(); }
+                            catch (Exception ex) { replies.Fail(ex.Message); }
+                            finally { replies.Fail("S7ONLINE message pump exited."); }
                         });
                         thread.IsBackground = true;
                         thread.SetApartmentState(ApartmentState.STA);
                         thread.Start();
-                        if (!started.WaitOne(5000) || pump == null) throw new InvalidOperationException(error ?? "Worker startup timeout.");
-                        responseReady.Reset(); error = null;
-                        Send(PlcS7onlineMsgPump.WM_M_CONNECTPLCSIM, IntPtr.Zero);
-                        Wait();
-                        if (!connected) throw new InvalidOperationException(error ?? "S7ONLINE connection failed.");
+                        replies.Wait(pending, 5000);
                         value = true;
                     }
                     else if (op == "exchange")
                     {
-                        if (!connected) throw new InvalidOperationException("Not connected.");
                         byte[] pdu = Convert.FromBase64String(Convert.ToString(args["pdu"]));
-                        if (pdu.Length < 10 || pdu.Length > 960) throw new ArgumentException("Invalid PDU length.");
-                        IntPtr buffer = Marshal.AllocHGlobal(pdu.Length + 4);
-                        try
-                        {
-                            Marshal.WriteInt32(buffer, pdu.Length);
-                            Marshal.Copy(pdu, 0, IntPtr.Add(buffer, 4), pdu.Length);
-                            responseReady.Reset(); response = null; error = null;
-                            Send(PlcS7onlineMsgPump.WM_M_SENDDATA, buffer);
-                            Wait();
-                            if (response == null) throw new InvalidOperationException(error ?? "No PDU received.");
-                            value = Convert.ToBase64String(response);
-                        }
-                        finally { Marshal.FreeHGlobal(buffer); }
+                        if (pdu.Length < 10 || pdu.Length > 960 || pdu[0] != 0x32 || pdu[1] != 1)
+                            throw new ArgumentException("Invalid S7 job.");
+                        var pending = replies.Begin((pdu[4] << 8) | pdu[5]);
+                        var window = Volatile.Read(ref pump);
+                        window.BeginInvoke(new Action(delegate { if (replies.IsPending(pending)) window.SendPdu(pdu); }));
+                        value = Convert.ToBase64String(replies.Wait(pending, 5000));
                     }
                     else if (op == "close") { Close(); value = true; }
                     else throw new ArgumentException("Unknown operation.");
                     Console.WriteLine(json.Serialize(new { ok = true, value = value }));
                 }
-                catch (Exception ex) { Console.WriteLine(json.Serialize(new { ok = false, error = ex.Message })); }
+                catch (Exception ex)
+                {
+                    replies.Fail(ex.Message);
+                    Console.WriteLine(json.Serialize(new { ok = false, error = ex.Message }));
+                    return 1;
+                }
             }
+            return 0;
         }
         finally { Close(); }
-        return 0;
     }
 
-    private static void Send(uint message, IntPtr data)
+    private static void OnResponse(PlcS7onlineMsgPump.MessageFromPlcsim message)
     {
-        IntPtr result;
-        if (SendMessageTimeout(pump.Handle, message, IntPtr.Zero, data, 2, 5000, out result) == IntPtr.Zero)
-            throw new TimeoutException("S7ONLINE worker message timeout.");
-    }
-    private static void Wait()
-    {
-        if (!responseReady.WaitOne(5000)) throw new TimeoutException("S7ONLINE response timeout. Check S7ONLINE PG/PC interface and simulated CPU.");
-        if (error != null) throw new InvalidOperationException(error);
-    }
-    private static void OnResponse(PlcS7onlineMsgPump.MessageFromPlcsim msg)
-    {
-        if (msg.type == PlcS7onlineMsgPump.MessageFromPlcsimType.ConnectSuccess) { connected = true; responseReady.Set(); }
-        else if (msg.type == PlcS7onlineMsgPump.MessageFromPlcsimType.Pdu) { response = msg.pdu; responseReady.Set(); }
-        else if (msg.type == PlcS7onlineMsgPump.MessageFromPlcsimType.ConnectError || msg.type == PlcS7onlineMsgPump.MessageFromPlcsimType.ErrorMessage)
-        { connected = false; error = msg.textmessage; responseReady.Set(); }
+        switch (message.type)
+        {
+            case PlcS7onlineMsgPump.MessageFromPlcsimType.ConnectSuccess: replies.Connected(); break;
+            case PlcS7onlineMsgPump.MessageFromPlcsimType.Pdu: replies.AcceptPdu(message.pdu); break;
+            case PlcS7onlineMsgPump.MessageFromPlcsimType.ConnectError:
+            case PlcS7onlineMsgPump.MessageFromPlcsimType.ErrorMessage: replies.Fail(message.textmessage); break;
+        }
     }
     private static void Close()
     {
-        connected = false;
-        if (pump != null && thread != null && thread.IsAlive)
-        { try { Send(PlcS7onlineMsgPump.WM_M_EXIT, IntPtr.Zero); thread.Join(2000); } catch { } }
-        pump = null;
+        replies.Fail("S7ONLINE worker closed.");
+        var window = Interlocked.Exchange(ref pump, null);
+        if (window == null || thread == null || !thread.IsAlive) return;
+        try { window.BeginInvoke(new Action(window.Shutdown)); }
+        catch (InvalidOperationException) { /* handle already closed */ }
+        thread.Join(1500);
     }
 }

@@ -14,6 +14,25 @@ if ($LASTEXITCODE -ne 0) { throw 'Packaged VM launcher or its helper dependencie
 & cscript.exe //nologo $script /folder-only
 if ($LASTEXITCODE -ne 0) { throw 'Shortcut generator failed' }
 for ($i=0; !(Test-Path -LiteralPath $path) -and $i -lt 60; $i++) { Start-Sleep -Milliseconds 200 }
+if (Test-Path -LiteralPath (Join-Path $root 'runtime-components.sha256')) {
+    $asset = Join-Path $root 'web\dashboard-requests.js'
+    $original = [IO.File]::ReadAllBytes($asset)
+    try {
+        [IO.File]::AppendAllText($asset," // altered")
+        $probe = [Diagnostics.ProcessStartInfo]::new($exe, ('mcp --config "'+$config+'"'))
+        $probe.UseShellExecute = $false
+        $probe.CreateNoWindow = $true
+        $probe.RedirectStandardInput = $true
+        $probe.RedirectStandardError = $true
+        $check = [Diagnostics.Process]::Start($probe)
+        try {
+            $check.StandardInput.Close()
+            if (!$check.WaitForExit(6000) -or $check.ExitCode -ne 2 -or !$check.StandardError.ReadToEnd().Contains('dashboard-requests.js')) {
+                throw 'Altered packaged asset was not diagnosed at startup'
+            }
+        } finally { $check.Dispose() }
+    } finally { [IO.File]::WriteAllBytes($asset,$original) }
+}
 $type = [Reflection.Assembly]::LoadFrom($exe).GetType('TiaPortalSourceBridge.Web.DashboardShortcut',$true)
 $flags = [Reflection.BindingFlags]'Static,NonPublic'
 $link = $type.GetMethod('Read',$flags).Invoke($null,[string[]]@($path))
@@ -65,3 +84,14 @@ else:
 } finally {
     if ($up) { $null = Invoke-RestMethod "$base/api/shutdown" -Method Post -TimeoutSec 4 }
 }
+
+# Confirm actual process exit; an accepted HTTP response alone is insufficient.
+$stopped = $false
+for ($attempt = 0; $attempt -lt 35; $attempt++) {
+    $owned = @(Get-CimInstance Win32_Process -Filter "Name='TiaPortalSourceBridge.exe'" |
+        Where-Object { $_.ExecutablePath -eq $exe })
+    if (!$owned.Count) { $stopped = $true; break }
+    Start-Sleep -Milliseconds 300
+}
+if (!$stopped) { throw 'The extracted dashboard or its MCP host did not exit.' }
+Write-Output 'PASS: extracted dashboard and its owned MCP processes exited.'

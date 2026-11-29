@@ -31,13 +31,15 @@ namespace TiaPortalSourceBridge.Simulation
             object options = Enum.Parse(api.RequireType("Siemens.Engineering.Download.DownloadOptions"), "Hardware, Software");
 
             MethodInfo download = downloadProvider.GetType().GetMethods().First(m => m.Name == "Download" && m.GetParameters().Length == 4);
-            object result = download.Invoke(downloadProvider, new[] { targetConfiguration, pre, post, options });
+            object result;
+            try { result = download.Invoke(downloadProvider, new[] { targetConfiguration, pre, post, options }); }
+            catch (Exception ex) { throw new System.IO.IOException("已发出仿真下载，结果未知。请检查目标实例后核对。", ex); }
             string state = Convert.ToString(api.Get(result, "State", false) ?? "");
             int errors = Convert.ToInt32(api.Get(result, "ErrorCount", false) ?? 0);
             int warnings = Convert.ToInt32(api.Get(result, "WarningCount", false) ?? 0);
             string messages = CollectMessages(api, api.Get(result, "Messages", false));
             if (errors > 0 || string.Equals(state, "Error", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("PLCSIM 下载失败（State=" + state + ", Errors=" + errors + "）：\n" + messages);
+                throw new System.IO.IOException("PLCSIM 下载后状态需核对（State=" + state + ", Errors=" + errors + "）：\n" + messages);
 
             return new Dictionary<string, object>
             {
@@ -66,8 +68,11 @@ namespace TiaPortalSourceBridge.Simulation
                 if (Convert.ToString(api.Get(mode, "Name", false) ?? "").IndexOf("PN/IE", StringComparison.OrdinalIgnoreCase) >= 0)
                     foreach (object pc in api.Items(api.Get(mode, "PcInterfaces", true)))
                         all.Add(pc);
-            object selected = all.FirstOrDefault(pc => Convert.ToString(api.Get(pc, "Name", false) ?? "").IndexOf(hint, StringComparison.OrdinalIgnoreCase) >= 0)
-                ?? all.FirstOrDefault(pc => Convert.ToString(api.Get(pc, "Name", false) ?? "").IndexOf("PLCSIM", StringComparison.OrdinalIgnoreCase) >= 0);
+            var virtualInterfaces = all.Where(pc => Convert.ToString(api.Get(pc, "Name", false) ?? "")
+                .IndexOf("PLCSIM", StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
+            var matched = virtualInterfaces.Where(pc => Convert.ToString(api.Get(pc, "Name", false) ?? "")
+                .IndexOf(hint, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
+            object selected = matched.Length == 1 ? matched[0] : virtualInterfaces.Length == 1 ? virtualInterfaces[0] : null;
             if (selected == null)
                 throw new InvalidOperationException("未找到虚拟仿真网卡（关键字：" + hint + "）。为防止误下载到物理网卡，仅允许 PLCSIM 接口。可用接口："
                     + string.Join(" | ", all.Select(pc => Convert.ToString(api.Get(pc, "Name", false)))));

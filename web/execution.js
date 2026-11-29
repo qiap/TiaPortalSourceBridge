@@ -49,7 +49,7 @@
     if (pending || document.hidden || !rows.closest('.tab-content').classList.contains('active')) return;
     pending = true;
     try {
-      const response = await fetch('/api/execution-log', {cache:'no-store', signal: AbortSignal.timeout(5000)});
+      const response = await fetch('/api/execution-log', {cache:'no-store', bridgeTimeout: 5000});
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const data = await response.json();
       if (!Array.isArray(data.tasks)) throw new Error('日志格式错误');
@@ -68,7 +68,13 @@
     refresh();
   };
   document.addEventListener('visibilitychange', refresh);
-  refresh(); setInterval(refresh, 1000);
+  // Active work keeps its one-second cadence. Idle tabs and offline pages poll less often.
+  let nextPoll = 0;
+  refresh(); setInterval(() => {
+    if (Date.now() < nextPoll || document.hidden) return;
+    nextPoll = Date.now() + (error ? 10000 : tasks.some(active) ? 1000 : 5000);
+    refresh();
+  }, 1000);
 })();
 
 /* Durable engineering history is separate from the rotating diagnostic log. */
@@ -120,7 +126,7 @@
   }
   function notice(message) { el('engineeringTaskDetail').hidden = false; el('engineeringTaskNotice').textContent = message || ''; }
   async function request(url, options = {}) {
-    const response = await fetch(url, {cache:'no-store', signal:AbortSignal.timeout(10000), ...options});
+    const response = await fetch(url, {cache:'no-store', bridgeTimeout:10000, ...options});
     let data;
     try { data = await response.json(); } catch(_) { throw new Error('未收到完整的任务结果'); }
     return {response, data};

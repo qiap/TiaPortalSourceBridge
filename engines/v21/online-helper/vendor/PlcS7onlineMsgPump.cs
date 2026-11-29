@@ -1,4 +1,4 @@
-﻿/*********************************************************************
+/*********************************************************************
  * NetToPLCsim, Netzwerkanbindung fuer PLCSIM
  * 
  * Copyright (C) 2011-2016 Thomas Wiens, th.wiens@gmx.de
@@ -186,9 +186,13 @@ namespace PlcsimS7online
 
         public void Run()
         {
-            Application.ThreadException += new ThreadExceptionEventHandler(Application_ThreadException);
-            AppDomain.CurrentDomain.UnhandledException += new UnhandledExceptionEventHandler(CurrentDomain_UnhandledException);
-            Application.Run();
+            Application.ThreadException += Application_ThreadException;
+            try { Application.Run(); }
+            finally
+            {
+                Application.ThreadException -= Application_ThreadException;
+                CloseDriver();
+            }
         }
 
         public delegate void OnDataFromPlcsimReceived(MessageFromPlcsim message);
@@ -201,11 +205,7 @@ namespace PlcsimS7online
 
             ushort send_len = (ushort)(data.seg_length_1 + data.headerlength);
 
-            IntPtr ptr = Marshal.AllocHGlobal(len);
-            Marshal.StructureToPtr(data, ptr, false);
-            Marshal.Copy(ptr, buffer, 0, len);
-            Marshal.DestroyStructure(ptr, typeof(S7OexchangeBlock));
-            Marshal.FreeHGlobal(ptr);
+            WriteInlineStruct(data, buffer);
 
             int ret = SCP_send(m_connectionHandle, send_len, buffer);
             if (ret < 0)
@@ -215,17 +215,20 @@ namespace PlcsimS7online
             }
         }
 
-        protected WndProcMessage GetReceivedMessage(ref Message m)
+        // These driver structures contain scalars and fixed inline arrays only.
+        protected static void WriteInlineStruct<T>(T data, byte[] buffer) where T : struct
         {
-            WndProcMessage rec = new WndProcMessage();
-            rec.pdulength = Marshal.ReadInt32(m.LParam, 0);
-            rec.pdu = new byte[rec.pdulength];
+            if (buffer.Length < Marshal.SizeOf(typeof(T))) throw new ArgumentException("Driver buffer is too small.");
+            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try { Marshal.StructureToPtr(data, handle.AddrOfPinnedObject(), false); }
+            finally { handle.Free(); }
+        }
 
-            byte[] buffer = new byte[rec.pdulength + 4];
-            Marshal.Copy(m.LParam, buffer, 0, buffer.Length);
-            Buffer.BlockCopy(buffer, 4, rec.pdu, 0, rec.pdulength);
-
-            return rec;
+        protected static S7OexchangeBlock ReadBlock(byte[] buffer)
+        {
+            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try { return (S7OexchangeBlock)Marshal.PtrToStructure(handle.AddrOfPinnedObject(), typeof(S7OexchangeBlock)); }
+            finally { handle.Free(); }
         }
 
         public List<string> ListReachablePartners()
@@ -292,9 +295,7 @@ namespace PlcsimS7online
 
             if (SCP_receive(m_connectionHandle, 0, rec_len, (ushort)len, buffer) == 0)
             {
-                GCHandle handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
-                rec = (S7OexchangeBlock)Marshal.PtrToStructure(handle.AddrOfPinnedObject(), typeof(S7OexchangeBlock));
-                handle.Free();
+                rec = ReadBlock(buffer);
             }
             return rec;
         }
@@ -304,6 +305,11 @@ namespace PlcsimS7online
             DoTrace("ExitThisThread()");
             // First step is to exit the WndProc message loop
             Application.ExitThread();
+            CloseDriver();
+        }
+
+        private void CloseDriver()
+        {
             if (m_connectionHandle >= 0)
             {
                 SCP_close(m_connectionHandle);
@@ -489,14 +495,10 @@ namespace PlcsimS7online
             }
         }
 
-        static void Application_ThreadException(object sender, ThreadExceptionEventArgs e)
+        private void Application_ThreadException(object sender, ThreadExceptionEventArgs e)
         {
-            MessageBox.Show(e.Exception.Message, "Unhandled Thread Exception");
-        }
-
-        static void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e)
-        {
-            MessageBox.Show((e.ExceptionObject as Exception).Message, "Unhandled UI Exception");
+            SendErrorMessage(e.Exception.Message);
+            ExitThisThread();
         }
 
         protected static void DoTrace(string message)

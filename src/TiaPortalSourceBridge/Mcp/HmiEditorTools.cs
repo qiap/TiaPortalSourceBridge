@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -108,7 +108,7 @@ namespace TiaPortalSourceBridge.Mcp
                     using(OperationMetrics.Measure("hmi_final_readback"))return HmiPageEditor.Verify(page.after,ops.ReadOneXml(page.kind,page.name,page.group_path),changes.Select(c=>c["key"]));
                 },()=>session.SaveProject(),persist);
                 persist("completed");
-            }catch(Exception ex){result["error"]=ex.ToString();object mutation;persist(result.TryGetValue("mutation_started",out mutation)&&Convert.ToBoolean(mutation)?"needs_review":"failed");}
+            }catch(Exception ex){result["error"]=ex.ToString();object mutation;bool changed = result.TryGetValue("mutation_started",out mutation)&&Convert.ToBoolean(mutation);result["outcome_unknown"]=changed;persist(changed?"needs_review":"failed");}
             return ToolResult("页面写入结果："+result["state"],Convert.ToString(result["state"])!="completed",result);
             }
         }

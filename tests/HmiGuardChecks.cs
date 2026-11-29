@@ -1,5 +1,8 @@
 using System;
 using System.Linq;
+using System.IO;
+using System.Reflection;
+using TiaPortalSourceBridge.Alarms;
 using System.Collections.Generic;
 using TiaPortalSourceBridge.Mcp;
 using TiaPortalSourceBridge.Openness;
@@ -13,6 +16,98 @@ internal static class HmiGuardChecks
         return "<Document><Engineering version='V17'/><Hmi.Tag.TagTable ID='0'><AttributeList><Name>T</Name></AttributeList><ObjectList><Hmi.Tag.Tag ID='1'><AttributeList><Name>Barcode</Name><Length>48</Length><AddressAccessMode>Symbolic</AddressAccessMode></AttributeList><LinkList><DataType><Name>" + type + "</Name></DataType><HmiDataType><Name>" + type + "</Name></HmiDataType><Connection><Name>Integrated1</Name></Connection><ControllerTag><Name>" + symbol + "</Name></ControllerTag></LinkList></Hmi.Tag.Tag></ObjectList></Hmi.Tag.TagTable></Document>";
     }
     static void Reject(Action action, string name) { bool rejected = false; try { action(); } catch (ArgumentException) { rejected = true; } Check(rejected, name); }
+    private static void CheckCliManifest()
+    {
+        var candidates = new[] {new CachedBlockEntry {Name="Same", GroupPath="LineA"},
+            new CachedBlockEntry {Name="Same", GroupPath="LineB"}};
+        var index = PlcManifestVerification.GroupIndex(candidates, item => item.GroupPath == "LineA" ? "U1" : "U2");
+        var block = new ManifestEntry {Kind="Block", Format="XML", Name="Same", GroupPath="LineB"};
+        Check(PlcManifestVerification.HasExactTarget(index,block,"u2"),"exact software unit and group");
+        Check(!PlcManifestVerification.HasExactTarget(index,block,""),"default scope cannot use a unit object");
+        bool wrong = false;
+        try { PlcManifestVerification.HasExactTarget(index,block,"U1"); } catch (InvalidDataException) { wrong=true; }
+        Check(wrong,"reject wrong group for same block name");
+        var backup = new BackupRecord { UnitName="U2" };
+        backup.CheckUnit("u2");
+        wrong=false;
+        try { backup.CheckUnit("U1"); } catch (InvalidOperationException) { wrong=true; }
+        Check(wrong,"unit-bound before-image cannot restore into another software unit");
+        string nvt = "<Document><SW.Types.PlcNamedValueType><AttributeList><Name>T</Name><Value>7</Value></AttributeList></SW.Types.PlcNamedValueType></Document>";
+        Check(PlcManifestVerification.MatchesXml(nvt,nvt) && !PlcManifestVerification.MatchesXml(nvt,nvt.Replace(">7<",">8<")),"retain unknown type payload for readback");
+        var table = new ManifestEntry { Kind="HmiTagTable", Name="T", Format="XML" };
+        HmiImporter.ValidateManifestObject(table, Table("Bool"), null);
+        bool rejected = false;
+        try { HmiImporter.ValidateManifestObject(table, Table("Bool").Replace("<Name>T</Name>","<Name>Other</Name>"), null); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected,"manifest cannot change a different HMI object");
+        var tag = new ManifestEntry { Kind="HmiTag", Name="Barcode", Format="XML", GroupPath="Station/T" };
+        string tagXml = "<Document>" + HmiValidation.Tags(Table("Bool"))[0].OuterXml + "</Document>";
+        HmiImporter.ValidateManifestObject(tag,tagXml,null);
+        Check(!HmiXmlIdentity.Equal(tagXml,tagXml.Replace("DB.Code","DB.Other")),"single-tag fallback preserves binding evidence");
+        var system = new ManifestEntry { Kind="HmiScreenGlobalElements", Name="ScreenGlobalElements", Format="XML" };
+        string systemXml = "<Document><Hmi.Screen.GlobalElements ID='1'/></Document>";
+        HmiImporter.ValidateManifestObject(system,systemXml,systemXml);
+        rejected = false;
+        try { HmiImporter.ValidateManifestObject(system, systemXml, Table("Bool")); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected,"global screen backup must match actual system object type");
+        var slidein = new ManifestEntry{ Kind="HmiScreenSlidein", Name="Left", Format="XML" };
+        HmiImporter.ValidateManifestObject(slidein,"<Document><Hmi.Screen.ScreenSlidein><AttributeList><SlideinType>Left</SlideinType></AttributeList></Hmi.Screen.ScreenSlidein></Document>",null);
+        Check(true,"slide-in identity follows exporter fallback");
+        rejected = false;
+        try { HmiImporter.ValidateManifestObject(table, Table("Bool").Replace("</Document>","<Hmi.Tag.TagTable/></Document>"),null); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected,"HMI manifest rejects multi-object XML before backup/write");
+    }
+    sealed class TestAlarmUi : IAlarmUiBridge
+    {
+        internal int Exports;
+        internal bool SawBusy;
+        public void Export(string project, string hmi, int pid, string file, int timeout)
+        {
+            Exports++;
+            SawBusy = ProjectOperationGuard.Inspect(project).Busy;
+            throw new InvalidOperationException("fixture stopped before import");
+        }
+        public void Import(string project, string hmi, int pid, string file, int timeout)
+        { throw new Exception("fixture import cannot be reached"); }
+    }
+
+    private static void CheckAlarmGuard()
+    {
+        var temp = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"bridge-alarm-test-"+Guid.NewGuid().ToString("N")));
+        var prior = Console.Out;
+        string project = Path.Combine(temp.FullName, "Test.ap17");
+        string receipts = ProjectOperationGuard.StorageDirectory(project);
+        try
+        {
+            using(var server = new McpServer(Path.Combine(temp.FullName,"mcp-config.json")))
+            {
+                var fake = new TestAlarmUi();
+                typeof(McpServer).GetField("alarmUi",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(server,fake);
+                var method = typeof(McpServer).GetMethod("CallGuardedAlarmTool",BindingFlags.Instance|BindingFlags.NonPublic);
+                var request = new Dictionary<string,object>{{"project_path",project},{"hmi_name","fixture"},{"dry_run",false},{"confirm",true}};
+                Func<bool> refused = () => {
+                    try { method.Invoke(server,new object[]{"tia_write_hmi_alarms",request}); return false; }
+                    catch(TargetInvocationException) { return true; }
+                };
+                using(var held = ProjectOperationGuard.Enter(project,"other fixture","",true))
+                {
+                    Check(refused() && fake.Exports == 0,"concurrent project blocks alarm UI before opening it");
+                    held.Complete(false);
+                }
+                Check(refused() && fake.Exports == 1 && fake.SawBusy, "alarm UI owns the shared engineering receipt");
+                Check(!ProjectOperationGuard.Inspect(project).Unresolved, "failed fixture export released its pre-write lease");
+            }
+        }
+        finally
+        {
+            Console.SetOut(prior);
+            if(Directory.Exists(receipts)) Directory.Delete(receipts,true);
+            temp.Delete(true);
+        }
+    }
+
     static int Main(string[] args)
     {
         string expected = Table("String");
@@ -91,6 +186,8 @@ internal static class HmiGuardChecks
         issues.Clear();
         HmiValidation.CheckTagEvidence(new[]{new HmiDocument{kind="tag_tables",name="T",xml=absolute("Bool","%DB1.DBX2.6")}}, existing, issue, warnings, t=>HmiPlcBindingValidation.Check(t,layout));
         Check(issues.Contains("plc_binding_unverified"),"failed resolver evidence remains blocked");
+        CheckCliManifest();
+        CheckAlarmGuard();
         Console.WriteLine("PASS: " + count + " HMI guard checks; no project connection or writes."); return 0;
     }
 }

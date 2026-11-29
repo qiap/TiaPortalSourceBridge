@@ -14,14 +14,13 @@ namespace TiaPortalSourceBridge.Web
         private static McpServer DashboardServer;
         private static string DashboardConfig;
         private static readonly Dictionary<string, List<string>> ProjectHmis = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        private static readonly HashSet<string> ScanningProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, string> PlcScanErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private static McpServer Dashboard(string configPath)
         {
             if (DashboardServer == null || !PathsEqual(DashboardConfig, configPath))
             {
                 if (DashboardServer != null) DashboardServer.Dispose();
-                DashboardServer = new McpServer(configPath);
+                DashboardServer = new McpServer(configPath, false, true);
                 DashboardConfig = configPath;
             }
             return DashboardServer;
@@ -58,6 +57,24 @@ namespace TiaPortalSourceBridge.Web
                     return (object)new { name = Text(t, "name"), description = Text(t, "description"), category = Text(t, "description").StartsWith("[V21]") ? "V21" : "TIA", safe = annotations != null && annotations.TryGetValue("readOnlyHint", out readOnly) && Convert.ToBoolean(readOnly) };
                 }).ToArray();
         }
+        private static readonly Dictionary<string,DateTime> ScanRetryAfter = new Dictionary<string,DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static List<string> HmisFor(string project)
+        {
+            List<string> list;
+            lock(_plcLock) return !string.IsNullOrEmpty(project) && ProjectHmis.TryGetValue(project,out list) ? list : new List<string>();
+        }
+        // Caller owns _portalLock. References are replaced on each successful discovery.
+        private static void PruneDisconnectedDevices(IList<PortalProcessInfo> oldList,IList<PortalProcessInfo> current)
+        {
+            lock(_plcLock)
+                foreach(var p in oldList.Where(p=>!string.IsNullOrWhiteSpace(p.ProjectPath) &&
+                    !current.Any(n=>n.ProcessId==p.ProcessId && PathsEqual(n.ProjectPath,p.ProjectPath)))) {
+                    _projectPlcsCache.Remove(p.ProjectPath); ProjectHmis.Remove(p.ProjectPath);
+                    PlcScanErrors.Remove(p.ProjectPath); ScanRetryAfter.Remove(p.ProjectPath);
+                    DeviceScans.Remove(p.ProjectPath);
+                }
+        }
+        private static readonly Dictionary<string,object> DeviceScans = new Dictionary<string,object>(StringComparer.OrdinalIgnoreCase);
         private static List<Dictionary<string, string>> GetPlcsFast(string rootDir, string projectPath)
         {
             if (string.IsNullOrWhiteSpace(projectPath)) return new List<Dictionary<string, string>>();
@@ -66,7 +83,6 @@ namespace TiaPortalSourceBridge.Web
             if (!live)
             {
                 // Offline evidence is scoped to the selected file; never reuse another project's global cache.
-                lock (_plcLock) { _cachedPlcList = null; _cachedHmiList = null; }
                 return GetPlcsOffline(rootDir, projectPath);
             }
             lock (_plcLock)
@@ -74,19 +90,24 @@ namespace TiaPortalSourceBridge.Web
                 List<Dictionary<string, string>> cached;
                 if (_projectPlcsCache.TryGetValue(projectPath, out cached))
                 {
-                    List<string> hmis; _cachedHmiList = ProjectHmis.TryGetValue(projectPath, out hmis) ? hmis : null;
                     return cached;
                 }
             }
-            lock (_plcLock) { _cachedHmiList = null; }
             TriggerPlcScanAsync(Path.Combine(rootDir, Path.GetFileName(DashboardConfig ?? "config.json")), projectPath);
             return new List<Dictionary<string, string>>();
         }
         private static void TriggerPlcScanAsync(string configPath, string projectPath)
         {
             if (string.IsNullOrWhiteSpace(projectPath)) return;
-            lock (_portalLock) if (!_cachedPortalProcs.Any(p => PathsEqual(p.ProjectPath, projectPath))) return;
-            lock (_plcLock) { if (!ScanningProjects.Add(projectPath)) return; }
+            var ticket = new object();
+            lock (_portalLock) {
+                if (!_cachedPortalProcs.Any(p => PathsEqual(p.ProjectPath, projectPath))) return;
+                lock (_plcLock) {
+                    DateTime retry;
+                    if (DeviceScans.ContainsKey(projectPath) || ScanRetryAfter.TryGetValue(projectPath,out retry) && retry>DateTime.UtcNow) return;
+                    DeviceScans[projectPath] = ticket;
+                }
+            }
             ThreadPool.QueueUserWorkItem(_ => {
                 try
                 {
@@ -105,13 +126,26 @@ namespace TiaPortalSourceBridge.Web
                     }
                     lock (_plcLock)
                     {
+                        object current;
+                        if (!DeviceScans.TryGetValue(projectPath,out current) || current!=ticket) return;
                         _projectPlcsCache[projectPath] = rows;
                         ProjectHmis[projectPath] = data.ContainsKey("hmis") ? ((object[])data["hmis"]).Select(Convert.ToString).ToList() : new List<string>();
                         PlcScanErrors.Remove(projectPath);
                     }
                 }
-                catch (Exception ex) { lock (_plcLock) PlcScanErrors[projectPath] = ex.Message; }
-                finally { lock (_plcLock) ScanningProjects.Remove(projectPath); }
+                catch (Exception ex) {
+                    lock (_plcLock) {
+                        object current;
+                        if (DeviceScans.TryGetValue(projectPath,out current) && current==ticket) {
+                            PlcScanErrors[projectPath] = ex.Message;
+                            ScanRetryAfter[projectPath]=DateTime.UtcNow.AddSeconds(15);
+                        }
+                    }
+                }
+                finally { lock (_plcLock) {
+                    object current;
+                    if (DeviceScans.TryGetValue(projectPath,out current) && current==ticket) DeviceScans.Remove(projectPath);
+                } }
             });
         }
     }

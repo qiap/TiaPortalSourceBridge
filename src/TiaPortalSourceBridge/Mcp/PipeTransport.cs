@@ -62,43 +62,12 @@ namespace TiaPortalSourceBridge.Mcp
                         {
                             Console.Error.WriteLine("暂未连接：" + ex.Message + Environment.NewLine + "服务仍可用；打开 TIA 项目后调用 tia_connect。");
                         }
+                        var dispatcher = new HostRequestQueue(selectedPipe,server.HostReply,server.IsSnapshotRequest,server.ReadSnapshotReply);
                         using (var control = onlineOnly ? null : new DashboardHostControl(configPath, () =>
-                            server.PendingHostRequest || DashboardHostControl.SimulationBusy(configPath)))
-                        while (!HostLifetime.StopRequested)
-                        {
-                            using (NamedPipeServerStream pipe = LocalPipeHelper.CreateLocalServerPipe(selectedPipe, 65536, true))
-                            {
-                                Console.Error.WriteLine("等待 MCP 客户端接入（断开客户端不会释放 TIA 连接）……");
-                                HostLifetime.RegisterTransport(delegate { try { pipe.Dispose(); } catch { } });
-                                try
-                                {
-                                    var pending = pipe.BeginWaitForConnection(null, null);
-                                    using (var ready = pending.AsyncWaitHandle)
-                                    {
-                                        while (!ready.WaitOne(250))
-                                            if (HostLifetime.StopRequested) return 0;
-                                        if (HostLifetime.StopRequested) return 0;
-                                        pipe.EndWaitForConnection(pending);
-                                    }
-                                }
-                                catch (ObjectDisposedException) { if (HostLifetime.StopRequested) return 0; throw; }
-                                catch (IOException) { if (HostLifetime.StopRequested) return 0; throw; }
-                                Console.Error.WriteLine("MCP 客户端已接入。");
-                                try
-                                {
-                                    using (StreamReader reader = new StreamReader(pipe, new UTF8Encoding(false), false, 65536, true))
-                                    using (StreamWriter writer = new StreamWriter(pipe, new UTF8Encoding(false), 65536, true))
-                                    {
-                                        writer.AutoFlush = true;
-                                        server.Run(reader, writer);
-                                    }
-                                }
-                                catch (IOException)
-                                {
-                                    Console.Error.WriteLine("客户端已断开。TIA 连接继续保持。");
-                                }
-                                catch (ObjectDisposedException) { if (!HostLifetime.StopRequested) throw; }
-                            }
+                            dispatcher.Busy || server.PendingHostRequest || DashboardHostControl.SimulationBusy(configPath))) {
+                            HostLifetime.RegisterTransport(dispatcher.Stop);
+                            try { dispatcher.Run(); }
+                            finally { HostLifetime.RegisterTransport(null); }
                         }
                         return 0;
                     }
@@ -162,13 +131,12 @@ namespace TiaPortalSourceBridge.Mcp
         private sealed class HostLog : TextWriter
         {
             private readonly TextWriter _console;
-            private readonly StreamWriter _file;
+            private readonly DiagnosticLogWriter _file;
             public override Encoding Encoding { get { return Encoding.UTF8; } }
             public HostLog(TextWriter console, string path)
             {
                 _console = console;
-                _file = new StreamWriter(new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false));
-                _file.AutoFlush = true;
+                _file = new DiagnosticLogWriter(path);
             }
             public override void WriteLine(string value)
             {

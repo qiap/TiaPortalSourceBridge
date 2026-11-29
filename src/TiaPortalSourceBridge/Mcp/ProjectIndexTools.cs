@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -59,14 +59,16 @@ namespace TiaPortalSourceBridge.Mcp
             if (!int.TryParse(Convert.ToString(raw), out value) || value < min || value > max) throw new ArgumentException(name + " 必须在 " + min + ".." + max);
             return value;
         }
-        private Dictionary<string, object> CallIndexTool(string name, Dictionary<string, object> args, AppConfig config)
+        private Dictionary<string, object> CallIndexTool(string name, Dictionary<string, object> args, AppConfig config, ProjectIndexStore snapshot = null)
         {
-            var index = Index(config); LiveIndexSource live = null;
+            var index = snapshot ?? Index(config); LiveIndexSource live = null;
             Func<LiveIndexSource> source = () => live ?? (live = new LiveIndexSource(Connect(config)));
             string kind = StringArg(args, "kind_filter"), owner = StringArg(args, "owner_filter"), group = StringArg(args, "group_prefix"), filter = StringArg(args, "name_filter");
             string detail = StringArg(args, "detail_level");
             if (detail.Length > 0 && detail != "catalog" && detail != "content") throw new ArgumentException("detail_level 必须为 catalog 或 content。");
             bool refresh = BoolArg(args, "refresh_catalog", false);
+            if (snapshot != null && (!index.Exists || refresh || name == "tia_build_project_index" || (name == "tia_get_task_context" && BoolArg(args,"hydrate",true))))
+                throw new InvalidOperationException("工程快照不可用或需要实时刷新，请重新读取。");
             if (!index.Exists || refresh) index.BuildCatalog(w => source().Catalog(BoolArg(args, "include_hardware", true), w), name == "tia_build_project_index" && detail == "catalog" && BoolArg(args, "force", false), false, BoolArg(args, "include_hardware", true), kind);
             if (name == "tia_build_project_index")
             {
@@ -91,9 +93,11 @@ namespace TiaPortalSourceBridge.Mcp
         private void InvalidateIndexBeforeMutation(string name, Dictionary<string, object> args)
         {
             if (_projects != null) return; // The project worker owns freshness, including unknown-outcome writes.
-            if (!BoolArg(args, "confirm", false)) return;
+            bool compile = name.StartsWith("tia_compile_", StringComparison.Ordinal);
+            if (!compile && !BoolArg(args, "confirm", false)) return;
             if (name == "tia_write_hmi_configuration" && BoolArg(args, "dry_run", true)) return;
-            bool mutates = name.StartsWith("tia_import_", StringComparison.Ordinal) || name.StartsWith("tia_write_", StringComparison.Ordinal)
+            bool simulationCompile = name == "tia_simulation_download" && !BoolArg(args, "dry_run", true);
+            bool mutates = compile || simulationCompile || name == "tia_save_project" || name.StartsWith("tia_import_", StringComparison.Ordinal) || name.StartsWith("tia_write_", StringComparison.Ordinal)
                 || name == "tia_update_graph" && !BoolArg(args, "dry_run", true) || name == "tia_delete_block" || name == "tia_restore_backup"
                 || name == "tia_organize_block_groups" || name == "tia_apply_hardware_configuration" && !BoolArg(args, "dry_run", true);
             if (!mutates) return;
@@ -101,12 +105,15 @@ namespace TiaPortalSourceBridge.Mcp
             if (string.IsNullOrEmpty(path)) return;
             try
             {
-                var config = NewProjectConfig(path, "", ""); var index = Index(config);
+                var index = new ProjectIndexStore(path, PortalVersions.FromProjectPath(path));
                 string[] affected = ExtractMutatedNames(name, args);
                 string suffix = affected != null && affected.Length > 0 ? ":" + string.Join(",", affected.Take(5)) : "";
                 index.MarkDirty(affected, name + suffix);
             }
-            catch (Exception ex) { Console.Error.WriteLine("[索引待刷新标记失败] " + ex.Message); }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("无法将该工程的索引标记为待刷新，工程操作尚未开始：" + ex.Message);
+            }
         }
         private string[] ExtractMutatedNames(string name, Dictionary<string, object> args)
         {

@@ -15,7 +15,7 @@ namespace TiaPortalSourceBridge.Simulation
             var timeline=new List<object>();plan["timeline"]=timeline;string id=Guid.NewGuid().ToString("N");plan["id"]=id;
             Action<string> phase=p=>{plan["phase"]=p;timeline.Add(SimulationTools.Map("phase",p,"utc",DateTime.UtcNow.ToString("o")));};
             try {ExecuteCore(session,plc,simulations,args,plan,phase);}
-            catch(Exception ex){plan["ok"]=false;if(Convert.ToString(plan["compile_status"])=="in_progress")plan["compile_status"]="unknown";plan["diagnostic"]=DownloadDiagnostics.Failure(ex,Convert.ToString(plan["phase"]),(bool)plan["download_issued"]);plan["state"]=(bool)plan["download_issued"]?"outcome_unknown":"blocked";}
+            catch(Exception ex){plan["ok"]=false;if(Convert.ToString(plan["compile_status"])=="in_progress")plan["compile_status"]="unknown";plan["diagnostic"]=DownloadDiagnostics.Failure(ex,Convert.ToString(plan["phase"]),(bool)plan["download_issued"]);plan["state"]=(bool)plan["download_issued"] || Equals(plan["compile_status"],"unknown") ? "outcome_unknown":"blocked";}
             plan["completed_utc"]=DateTime.UtcNow.ToString("o");
             try{simulations.RecordDownload(id,plan);}catch(Exception ex){plan["receipt_error"]=ex.Message;plan["ok"]=false;}
             return plan;
@@ -61,6 +61,7 @@ namespace TiaPortalSourceBridge.Simulation
             if (!Convert.ToBoolean(support.GetValue(session.Project, null)))
             {
                 if (!SimulationTools.Flag(args, "enable_simulation_support")) throw new InvalidOperationException("项目尚未启用仿真编译。明确传 enable_simulation_support=true 后可在离线项目启用；不会保存。");
+                plan["compile_status"]="in_progress";
                 support.SetValue(session.Project, true, null);
                 plan["simulation_support_enabled"]=true;plan["simulation_support_changed"]=true;
             }

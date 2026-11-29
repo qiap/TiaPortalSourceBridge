@@ -40,14 +40,20 @@ namespace TiaPortalSourceBridge.Indexing
                 return ComponentName(e.GetAttribute("Name")) + (indices.Length == 0 ? "" : "[" + indices + "]");
             }));
         }
-        internal static IndexContent Parse(string xml)
+        internal static IndexContent Identity(string xml, out XmlDocument doc)
         {
-            var doc = new XmlDocument { XmlResolver = null, PreserveWhitespace = true };
+            doc = new XmlDocument { XmlResolver = null, PreserveWhitespace = true };
             using (var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 32 * 1024 * 1024 })) doc.Load(reader);
             var objectRoot = doc.SelectSingleNode("/Document/*[starts-with(local-name(),'SW.') or starts-with(local-name(),'Hmi.')]");
             var c = new IndexContent { parser = ParserVersion, hash = IndexJson.Hash(objectRoot == null ? doc.OuterXml : objectRoot.OuterXml) };
             c.object_name = objectRoot == null ? "" : Child(objectRoot.SelectSingleNode("AttributeList"), "Name");
             var engineering = doc.SelectSingleNode("/Document/Engineering/@version"); c.source_version = engineering == null ? "" : engineering.Value;
+            return c;
+        }
+        internal static IndexContent Parse(string xml)
+        {
+            XmlDocument doc;
+            var c = Identity(xml, out doc);
             var ids = doc.SelectNodes("//*[@ID]").Cast<XmlElement>().GroupBy(e => e.GetAttribute("ID")).ToDictionary(g => "#" + g.Key, g => g.First());
             Func<XmlNode, string> value = p => {
                 var literal = p.SelectSingleNode("AttributeList/Value"); if (literal != null) return literal.InnerText;

@@ -62,7 +62,7 @@ namespace TiaPortalSourceBridge.Mcp
                 if(selected.after_text.Length>0){var written=ops.Write(json.Serialize(new[]{new{kind="text_lists",name=selected.configuration.text_list,xml=selected.after_text}}),Path.Combine(root,"hmi-companion-backups",id),true,false);state["text_result"]=written;if(Convert.ToInt32(written["failure_count"])>0)throw new InvalidOperationException("文本列表写入或回读未通过。");}
                 persist("compiling");var compilation=session.CompileHmi(hmi);state["compile_report"]=compilation.ToReport();if(compilation.ErrorCount!=0||!new[]{"Success","Warning"}.Contains(compilation.State))throw new InvalidOperationException("HMI 编译未通过。");
                 persist("saving");session.SaveProject();state["saved"]=true;persist("completed");
-            }catch(Exception ex){state["error"]=RootMessage(ex);persist(mutation?"needs_review":"failed");}
+            }catch(Exception ex){state["error"]=RootMessage(ex);state["outcome_unknown"]=mutation;persist(mutation?"needs_review":"failed");}
             return ToolResult("HMI 联动结果："+state["state"],Convert.ToString(state["state"])!="completed",state);
         }
     }

@@ -179,14 +179,16 @@ namespace TiaPortalSourceBridge.Simulation
 
         internal static Dictionary<string, object> Download(OpennessSession session, Dictionary<string, object> args)
         {
+            if (Bool(args, "dry_run", false)) throw new InvalidOperationException("V21 暂无下载预检；dry_run=true 已停止，未编译或下载。");
             if (!Bool(args, "confirm", false))
                 throw new InvalidOperationException("仿真下载只会下载到本机 PLCSIM 虚拟控制器，仍需设置 confirm=true。");
             string instance = ValidName(args);
             string ip = ValidIp(Str(args, "ip", ""), "ip", false);
-            var running = AdvancedRuntime.Instances().FirstOrDefault(i => string.Equals(Convert.ToString(i["name"]), instance, StringComparison.OrdinalIgnoreCase));
+            var instances = AdvancedRuntime.Instances().ToArray();
+            var running = instances.SingleOrDefault(i => string.Equals(Convert.ToString(i["name"]), instance, StringComparison.OrdinalIgnoreCase));
             if (running == null) throw new InvalidOperationException("未找到本机 PLCSIM 实例：" + instance + "；拒绝下载，避免误连物理 PLC。");
             string instanceIp = Convert.ToString(running["ip"] ?? "");
-            if (!string.IsNullOrWhiteSpace(instanceIp) && instanceIp != "0.0.0.0" && instanceIp != ip)
+            if (instanceIp != ip || ip == "0.0.0.0" || instances.Count(i => string.Equals(Convert.ToString(i["ip"]), ip, StringComparison.OrdinalIgnoreCase)) != 1)
                 throw new InvalidOperationException("请求 IP (" + ip + ") 与 PLCSIM 实例 IP (" + instanceIp + ") 不一致；已拒绝下载。");
 
             PlcContext plc = session.SelectPlc(Str(args, "plc_name", ""));

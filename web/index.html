@@ -6,6 +6,7 @@
   <title>TIA Portal Source Bridge - 可视化控制看板</title>
   <link rel="icon" href="/favicon.ico" type="image/x-icon">
   <script src="/theme-init.js"></script>
+  <script src="/dashboard-requests.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -1505,14 +1506,16 @@
       const ticket = ++statusRequestSerial;
       statusRequestPending = true;
       try {
-        const res = await fetch('/api/status' + (isManual ? '?refresh=true' : ''), {cache: 'no-store', signal: AbortSignal.timeout(10000)});
+        const res = await fetch('/api/status' + (isManual ? '?refresh=true' : ''), {cache: 'no-store', bridgeTimeout: 10000});
         if (!res.ok) throw new Error('状态读取失败：HTTP ' + res.status);
         const data = await res.json();
         if (ticket !== statusRequestSerial) return;
         const priorProject = currentStatus.active_project || currentStatus.project_path;
+        const targetChanged = priorProject !== (data.active_project || data.project_path) ||
+          currentStatus.target_plc !== data.target_plc || currentStatus.target_token !== data.target_token;
         currentStatus = data;
         if (priorProject !== (data.active_project || data.project_path) && document.getElementById('tab-index').classList.contains('active')) loadIndexSummary();
-        window.dispatchEvent(new CustomEvent("bridge-target-change"));
+        if (targetChanged) window.dispatchEvent(new CustomEvent("bridge-target-change"));
         window.dispatchEvent(new CustomEvent("bridge-status", {detail:{ok:true}}));
         if (window.ioTargetChanged) window.ioTargetChanged();
         if (window.auditSync) window.auditSync();
@@ -1550,7 +1553,11 @@
           }
         }
 
-        renderProjectDropdown(data.available_projects || [], activePath);
+        const projectsKey = JSON.stringify([activePath,data.available_projects]);
+        if (renderProjectDropdown.lastKey !== projectsKey) {
+          renderProjectDropdown(data.available_projects || [], activePath);
+          renderProjectDropdown.lastKey = projectsKey;
+        }
 
         document.getElementById('plcNameVal').textContent = data.plc_name || '正在读取…';
         document.getElementById('backupCountVal').textContent = (data.backup_count || 0);
@@ -1593,15 +1600,17 @@
         if (data.plc_station) desc += ` · 所属站: ${escapeHtml(data.plc_station)}`;
         document.getElementById('plcGroupDesc').textContent = desc;
 
-        if (data.available_plcs && data.available_plcs.length > 0) {
+        const plcOptionsKey = JSON.stringify([activePath,data.target_plc,data.available_plcs]);
+        if (fetchStatus.plcOptionsKey !== plcOptionsKey) {
+          fetchStatus.plcOptionsKey = plcOptionsKey;
           const selectBox = document.getElementById('plcSelectDropdown');
           if (selectBox) {
-            selectBox.innerHTML = data.available_plcs.map(p => {
+            selectBox.innerHTML = (data.target_plc ? '' : '<option value="" selected disabled>请选择目标 PLC</option>') + (data.available_plcs || []).map(p => {
               const val = p.fullName;
               const isSel = p.fullName === data.target_plc;
               return `<option value="${escapeHtml(val)}" ${isSel ? 'selected' : ''}>${escapeHtml(p.displayName)}</option>`;
             }).join('');
-            document.getElementById('plcSelectorContainer').style.display = data.available_plcs.length > 1 ? 'block' : 'none';
+            document.getElementById('plcSelectorContainer').style.display = ((data.available_plcs || []).length > 1 || (!data.target_plc && data.available_plcs?.length)) ? 'block' : 'none';
           }
         }
 
@@ -1809,6 +1818,7 @@
     async function fetchLogs() {
       try {
         const res = await fetch('/api/logs');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         cachedLogs = await res.json();
         renderActiveLog();
       } catch (err) {
@@ -1817,9 +1827,11 @@
     }
 
     function showLogTab(type) {
+      const pills = {mcp:'logPillMcp',compile:'logPillCompile',error:'logPillError'};
+      if (!Object.hasOwn(pills,type)) return;
       currentLogType = type;
-      document.querySelectorAll('#tab-logs .pill').forEach(p => p.classList.remove('active'));
-      document.querySelectorAll('.tab-btn').forEach(b => { if (b.dataset.tab === tabId || (b.getAttribute('onclick') || '').includes("'" + tabId + "'")) b.classList.add('active'); });
+      for (const [key,id] of Object.entries(pills))
+        document.getElementById(id).classList.toggle('active',key === type);
       renderActiveLog();
     }
 
@@ -1980,6 +1992,7 @@
       div.className = 'console-line ' + type;
       div.textContent = `[${time}] ${line}`;
       consoleBox.appendChild(div);
+      if (consoleBox.childElementCount > 300) consoleBox.firstElementChild.remove();
       consoleBox.scrollTop = consoleBox.scrollHeight;
     }
 
@@ -1994,7 +2007,7 @@
 
     // Auto poll status every 3 seconds
     fetchStatus();
-    setInterval(() => { if (!document.hidden) fetchStatus(); }, 3000);
+    setInterval(() => { if (!document.hidden && !dashboardLeaving) fetchStatus(); }, 5000);
 
     async function refreshPlcs(force = false) {
       const btn = document.getElementById('refreshPlcBtn');
@@ -2016,7 +2029,7 @@
         const res = await fetch('/api/plc/select', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ plc_name: plcName })
+          body: JSON.stringify({ plc_name: plcName, project_path:currentStatus.active_project || currentStatus.project_path })
         });
         const data = await res.json();
         if (data.success) {
@@ -2027,20 +2040,30 @@
       }
     }
 
+    let exitRequestPending = false;
     async function shutdownServer() {
+      if (exitRequestPending) return;
       if (!confirm('确定要退出 TIA Portal Source Bridge 后台服务吗？\n退出后可随时通过桌面图标重新打开。')) {
         return;
       }
       try {
+        exitRequestPending = true;
+        const response = await fetch('/api/shutdown', {method:'POST'});
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const result = await response.json();
+        if (result.success !== true) throw new Error(result.error || '服务未确认退出请求');
         dashboardLeaving = true; clearInterval(browserHeartbeatTimer);
-        await fetch('/api/shutdown', { method: 'POST' });
-      } catch (e) { }
+      } catch (error) {
+        exitRequestPending = false;
+        alert('退出结果未确认。' + error.message);
+        return;
+      }
       document.body.innerHTML = `
         <div style="height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--ui-0b1120);color:var(--ui-94a3b8);font-family:system-ui,-apple-system,sans-serif;">
           <div style="width:64px;height:64px;background:rgba(239,68,68,0.1);border-radius:50%;display:flex;align-items:center;justify-content:center;margin-bottom:20px;border:1px solid rgba(239,68,68,0.3);">
             <svg width="32" height="32" fill="none" stroke="var(--ui-f87171)" stroke-width="2" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"></path></svg>
           </div>
-          <h2 style="color:var(--ui-f1f5f9);margin:0 0 10px 0;font-size:22px;">后台服务已安全退出</h2>
+          <h2 style="color:var(--ui-f1f5f9);margin:0 0 10px 0;font-size:22px;">后台服务已接受退出请求</h2>
           <p style="margin:0 0 24px 0;font-size:14px;color:var(--ui-64748b);">您可以关闭此浏览器标签页。需要使用时直接双击桌面图标即可再次启动。</p>
           <button onclick="window.close()" style="background:var(--ui-1e293b);color:var(--ui-cbd5e1);border:1px solid var(--ui-334155);padding:8px 20px;border-radius:6px;cursor:pointer;font-size:13px;">关闭此页面</button>
         </div>

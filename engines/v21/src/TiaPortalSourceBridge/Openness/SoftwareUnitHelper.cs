@@ -60,6 +60,9 @@ namespace TiaPortalSourceBridge.Openness
 
             object khpObj = api.Get(item, "IsKnowHowProtected", false);
             bool? isKhp = khpObj is bool ? (bool?)((bool)khpObj) : null;
+            object modified = api.Get(item, "ModifiedDate", false);
+            object code = api.Get(item, "CodeModifiedDate", false);
+            object iface = api.Get(item, "InterfaceModifiedDate", false);
 
             return new CachedBlockEntry
             {
@@ -72,9 +75,10 @@ namespace TiaPortalSourceBridge.Openness
                 Category = category,
                 IsConsistent = isConsistent,
                 IsKnowHowProtected = isKhp,
-                ModifiedDate = FormatDate(api.Get(item, "ModifiedDate", false)),
-                CodeModifiedDate = FormatDate(api.Get(item, "CodeModifiedDate", false)),
-                InterfaceModifiedDate = FormatDate(api.Get(item, "InterfaceModifiedDate", false)),
+                ModifiedDate = FormatDate(modified),
+                CodeModifiedDate = FormatDate(code),
+                InterfaceModifiedDate = FormatDate(iface),
+                IndexStamp = Indexing.LiveIndexSource.StampValues(consistentObj, modified, iface, isType ? modified : code),
                 Item = item
             };
         }

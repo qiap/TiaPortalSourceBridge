@@ -25,6 +25,12 @@ namespace TiaPortalSourceBridge.Indexing
         public string source_stamp { get; set; }
         public string freshness { get; set; }
         public IndexEntry() { state = "catalog_only"; freshness = "not_read"; unit_name = object_namespace = content_hash = indexed_utc = error = fingerprint = source_stamp = ""; }
+        internal IndexEntry WithQueryState(string effectiveState)
+        {
+            var copy = (IndexEntry)MemberwiseClone();
+            copy.state = effectiveState;
+            return copy;
+        }
         internal static IndexEntry Create(string kind, string owner, string group, string name, string language = "", string number = "", string unitName = "", string objectNamespace = "", string sourceStamp = "")
         {
             string unitPart = string.IsNullOrEmpty(unitName) ? "" : "\n" + unitName;
@@ -86,6 +92,7 @@ namespace TiaPortalSourceBridge.Indexing
     {
         public int schema { get; set; }
         public string project_file { get; set; }
+        public string project_path_hash { get; set; }
         public string portal_version { get; set; }
         public string built_utc { get; set; }
         public int added { get; set; }

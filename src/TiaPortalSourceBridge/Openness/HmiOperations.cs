@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -61,10 +61,19 @@ namespace TiaPortalSourceBridge.Openness
         {
             return cacheReads ? readCache.Get(item, () => ExportFresh(item)) : ExportFresh(item);
         }
-        private string ExportFresh(object item)
+        private string ExportFresh(object item) { return ExportManifestXml(Api, item); }
+
+        internal static string ExportManifestXml(ReflectionApi api, object item)
         {
             string file = Path.Combine(Path.GetTempPath(), "tia-hmi-" + Guid.NewGuid().ToString("N") + ".xml");
-            try { using (OperationMetrics.Measure("export")) { Api.Invoke(item, "Export", new FileInfo(file), Api.EnumValue("Siemens.Engineering.ExportOptions", "WithDefaults")); return File.ReadAllText(file); } }
+            try
+            {
+                using (OperationMetrics.Measure("export"))
+                {
+                    api.Invoke(item, "Export", new FileInfo(file), api.EnumValue("Siemens.Engineering.ExportOptions", "WithDefaults"));
+                    return File.ReadAllText(file);
+                }
+            }
             finally { if (File.Exists(file)) File.Delete(file); }
         }
         internal string ReadOneXml(string kind, string name, string group)
@@ -162,7 +171,7 @@ namespace TiaPortalSourceBridge.Openness
         private Dictionary<string, object> WriteCore(HmiDocument[] objects, string backupRoot, bool skipUnchanged = true)
         {
             string[] order = { "connections", "cycles", "tag_tables", "text_lists", "graphic_lists", "scripts", "screen_templates", "popup_screens", "slidein_screens", "screens" };
-            var results = new List<object>(); int success = 0, failures = 0; bool stopped = false;
+            var results = new List<object>(); int success = 0, failures = 0; bool stopped = false, outcomeUnknown = false;
             int unchanged = 0;
             var catalogs = new Dictionary<string, Dictionary<string, Tuple<string, object>[]>>(StringComparer.Ordinal);
             var folders = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
@@ -204,9 +213,9 @@ namespace TiaPortalSourceBridge.Openness
                     using (OperationMetrics.Measure("hmi_readback")) VerifyImported(entry);
                     success++; results.Add(new { name = entry.name, kind = entry.kind, ok = true, skipped = false, backup = backup, verification = "requested_fields_verified", error = "" });
                 }
-                catch (Exception ex) { failures++; stopped = true; results.Add(new { name = entry.name, kind = entry.kind, ok = false, skipped = false, backup = backup, may_have_changed = mutationStarted, stage = mutationStarted ? "import_or_readback" : "before_import", error = ex.ToString(), verification_differences = ex is HmiVerificationException ? ((HmiVerificationException)ex).Differences : new object[0] }); }
+                catch (Exception ex) { failures++; stopped = true; outcomeUnknown = mutationStarted; results.Add(new { name = entry.name, kind = entry.kind, ok = false, skipped = false, backup = backup, may_have_changed = mutationStarted, stage = mutationStarted ? "import_or_readback" : "before_import", error = ex.ToString(), verification_differences = ex is HmiVerificationException ? ((HmiVerificationException)ex).Differences : new object[0] }); }
             }
-            return new Dictionary<string, object> { { "saved", false }, { "success_count", success }, { "changed_count", success - unchanged }, { "unchanged_count", unchanged }, { "failure_count", failures }, { "skipped_count", objects.Length - success - failures }, { "items", results.ToArray() } };
+            return new Dictionary<string, object> { { "saved", false }, { "outcome_unknown", outcomeUnknown }, { "success_count", success }, { "changed_count", success - unchanged }, { "unchanged_count", unchanged }, { "failure_count", failures }, { "skipped_count", objects.Length - success - failures }, { "items", results.ToArray() } };
         }
     }
 }

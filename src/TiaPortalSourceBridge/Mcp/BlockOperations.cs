@@ -19,12 +19,13 @@ namespace TiaPortalSourceBridge.Mcp
     {
         public int success_count { get; set; }
         public int failure_count { get; set; }
+        public bool outcome_unknown { get; set; }
         public object[] items { get; set; }
     }
 
     internal sealed class BlockOperations
     {
-        private static readonly Regex SourceHeaderRegex = new Regex(
+        internal static readonly Regex SourceHeaderRegex = new Regex(
             @"(?:^|\r|\n)\s*(?:FUNCTION_BLOCK|FUNCTION|DATA_BLOCK|ORGANIZATION_BLOCK|TYPE)\s+(?:""([^""]+)""|([A-Za-z_][A-Za-z0-9_]*))",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -513,6 +514,17 @@ namespace TiaPortalSourceBridge.Mcp
             throw new InvalidOperationException("程序块 '" + displayName + "' 的语言为 " + language + "，不支持导出为纯文本源码；请改用 tia_read_block 读取 XML。");
         }
 
+        internal string ReadManifestObject(ManifestEntry entry)
+        {
+            bool type = String.Equals(entry.Kind, "Type", StringComparison.OrdinalIgnoreCase);
+            object root = Api.Get(_plc.Software, type ? "TypeGroup" : "BlockGroup", true);
+            object group = ResolveGroup(root, PathTools.NormalizeGroupPath(entry.GroupPath), false);
+            object item = TryFindByName(Api.Get(group, type ? "Types" : "Blocks", true), entry.Name);
+            if (item == null) throw new InvalidOperationException("在清单指定的组内未找到回读对象：" + entry.Name);
+            return String.Equals(entry.Format, "XML", StringComparison.OrdinalIgnoreCase)
+                ? Export(item) : ExportReadableSource(item, "." + entry.Format.ToLowerInvariant());
+        }
+
         private string ExportReadableSource(object targetItem, string extension)
         {
             string tempFile = Path.Combine(Path.GetTempPath(), "tia-src-" + Guid.NewGuid().ToString("N") + extension);
@@ -566,7 +578,7 @@ namespace TiaPortalSourceBridge.Mcp
                 string.Equals(Api.GetString(item, "Name"), name, StringComparison.OrdinalIgnoreCase));
         }
 
-        private CachedBlockEntry FindSingleBlockFast(string name, string groupPath)
+        internal CachedBlockEntry FindSingleBlockFast(string name, string groupPath)
         {
             if (string.IsNullOrWhiteSpace(name))
                 throw new InvalidOperationException("block_name 不能为空。");
@@ -615,7 +627,7 @@ namespace TiaPortalSourceBridge.Mcp
             return matches[0];
         }
 
-        private string Export(object item)
+        internal string Export(object item)
         {
             string file = Path.Combine(Path.GetTempPath(), "tia-block-" + Guid.NewGuid().ToString("N") + ".xml");
             try
@@ -717,7 +729,7 @@ namespace TiaPortalSourceBridge.Mcp
             return Import(xml, groupPath, backupRoot, createGroupIfMissing, out importedBlock);
         }
 
-        public string Import(string xml, string groupPath, string backupRoot, bool createGroupIfMissing, out object importedBlock, bool skipBackup = false, bool refreshCache = true)
+        public string Import(string xml, string groupPath, string backupRoot, bool createGroupIfMissing, out object importedBlock, bool skipBackup = false, bool refreshCache = true, bool exactGroup = false)
         {
             importedBlock = null;
             XmlDocument doc = ParseBlock(xml);
@@ -742,6 +754,8 @@ namespace TiaPortalSourceBridge.Mcp
 
             if (existingAnywhere != null)
             {
+                if (exactGroup && !String.Equals(normalizedGroup, existingAnywhere.GroupPath, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("当前工程中的对象已不在清单指定组：" + name);
                 if (string.IsNullOrEmpty(normalizedGroup))
                 {
                     normalizedGroup = existingAnywhere.GroupPath;
@@ -813,7 +827,7 @@ namespace TiaPortalSourceBridge.Mcp
             return ImportSource(sourceText, format, nameHint, groupPath, backupRoot, createGroupIfMissing, out primaryImported);
         }
 
-        public string ImportSource(string sourceText, string format, string nameHint, string groupPath, string backupRoot, bool createGroupIfMissing, out object primaryImported, bool refreshCache = true)
+        public string ImportSource(string sourceText, string format, string nameHint, string groupPath, string backupRoot, bool createGroupIfMissing, out object primaryImported, bool refreshCache = true, bool exactGroup = false)
         {
             primaryImported = null;
             if (string.IsNullOrWhiteSpace(sourceText))
@@ -854,6 +868,8 @@ namespace TiaPortalSourceBridge.Mcp
                     string.Equals(e.Name, candidate, StringComparison.OrdinalIgnoreCase));
                 if (existingEntry != null)
                 {
+                    if (exactGroup && !String.Equals(normalizedGroup, existingEntry.GroupPath, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("当前工程中的源码对象已不在清单指定组：" + candidate);
                     if (string.IsNullOrEmpty(normalizedGroup))
                     {
                         normalizedGroup = existingEntry.GroupPath;
@@ -887,7 +903,11 @@ namespace TiaPortalSourceBridge.Mcp
                 else
                 {
                     try { Api.Invoke(externalSource, "GenerateBlocksFromSource", targetGroup, option); }
-                    catch (MissingMethodException) { Api.Invoke(externalSource, "GenerateBlocksFromSource", option); }
+                    catch (MissingMethodException)
+                    {
+                        if (exactGroup) throw;
+                        Api.Invoke(externalSource, "GenerateBlocksFromSource", option);
+                    }
                 }
 
                 if (isUdt)
@@ -1086,9 +1106,14 @@ namespace TiaPortalSourceBridge.Mcp
             List<object> results = new List<object>();
             int successCount = 0;
             int failureCount = 0;
+            bool uncertain = false;
             _plc.InvalidateBlockCache(); _plc.InvalidateTypeCache();
             foreach (var entry in parsed)
             {
+                if (uncertain) {
+                    results.Add(new { block_name = entry.Name, group_path = entry.GroupPath, ok = false, skipped = true, error = "上一项写入未确认，已停止提交。" });
+                    continue;
+                }
                 try
                 {
                     object primary;
@@ -1099,10 +1124,11 @@ namespace TiaPortalSourceBridge.Mcp
                 catch (Exception ex)
                 {
                     failureCount++;
+                    uncertain = ProjectOperationGuard.IsTransportFailure(ex);
                     results.Add(new { block_name = entry.Name, format = entry.Format, group_path = entry.GroupPath, ok = false, backup = "", error = ex.Message });
                 }
             }
-            return new BatchImportResult { success_count = successCount, failure_count = failureCount, items = results.ToArray() };
+            return new BatchImportResult { success_count = successCount, failure_count = failureCount, outcome_unknown = uncertain, items = results.ToArray() };
         }
 
         public string RestoreBackup(string backupFilePath, string groupPath, string backupRoot)
@@ -1124,6 +1150,7 @@ namespace TiaPortalSourceBridge.Mcp
             string targetGroup = groupPath;
             if (record != null)
             {
+                record.CheckUnit("");
                 if (record.Kind != kind || !string.Equals(record.Name, name, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("备份对象类型或名称与元数据不一致。");
                 if (!string.IsNullOrWhiteSpace(groupPath)
@@ -1164,7 +1191,7 @@ namespace TiaPortalSourceBridge.Mcp
                 throw new InvalidOperationException("备份或导入 XML 的 TIA 版本与当前连接不一致。");
         }
 
-        private string ImportType(string xml, string groupPath, string backupRoot)
+        internal string ImportType(string xml, string groupPath, string backupRoot, bool exactGroup = false)
         {
             XmlDocument doc = ParsePlcObject(xml);
             ValidateVersion(doc);
@@ -1173,6 +1200,8 @@ namespace TiaPortalSourceBridge.Mcp
             CachedBlockEntry existing = GetCachedTypes(true).SingleOrDefault(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
             if (existing != null)
             {
+                if (exactGroup && !String.Equals(normalizedGroup, existing.GroupPath, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("当前工程中的 UDT 已不在清单指定组：" + name);
                 if (string.IsNullOrEmpty(normalizedGroup)) normalizedGroup = existing.GroupPath;
                 else if (!string.Equals(existing.GroupPath, normalizedGroup, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("同名 UDT 已存在于其他组：" + existing.GroupPath);

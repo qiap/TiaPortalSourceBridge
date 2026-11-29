@@ -16,6 +16,7 @@ namespace TiaPortalSourceBridge.Openness
         public string ModifiedDate { get; set; }
         public string CodeModifiedDate { get; set; }
         public string InterfaceModifiedDate { get; set; }
+        internal string IndexStamp { get; set; }
         public object Item { get; set; }
 
         public CachedBlockEntry()

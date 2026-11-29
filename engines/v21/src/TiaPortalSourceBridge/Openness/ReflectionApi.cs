@@ -407,6 +407,11 @@ namespace TiaPortalSourceBridge.Openness
             catch (TargetInvocationException ex)
             {
                 Exception inner = ex.InnerException ?? ex;
+                // Overload selection already succeeded. A thrown exception after the native
+                // method was entered does not establish whether it changed the project.
+                string member = method.Name.Split('.').Last();
+                if (member == "Import" || member == "GenerateBlocksFromSource" || member == "Save" || member == "Compile")
+                    throw new System.IO.IOException(member + " 已调用，实际结果需回读核对。" + inner.Message, inner);
                 throw new InvalidOperationException(inner.Message, inner);
             }
         }

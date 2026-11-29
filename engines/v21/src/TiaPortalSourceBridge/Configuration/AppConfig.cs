@@ -44,17 +44,7 @@ namespace TiaPortalSourceBridge.Configuration
 
         internal bool IsProfileEnabled(string profile)
         {
-            if (string.IsNullOrWhiteSpace(profile) || string.Equals(profile, "core", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-            if (ToolProfiles == null || ToolProfiles.Length == 0)
-            {
-                return true;
-            }
-            return ToolProfiles.Any(p =>
-                string.Equals(p, "all", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(p, profile, StringComparison.OrdinalIgnoreCase));
+            return TiaPortalSourceBridge.Mcp.PortalToolProfiles.Allows(ToolProfiles,profile);
         }
 
         internal void NormalizeAndValidate(string configFilePath)

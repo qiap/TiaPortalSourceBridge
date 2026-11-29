@@ -311,11 +311,11 @@ namespace TiaPortalSourceBridge.Openness
                     catch (Exception ex) { failed = true; results.Add(new { index = i, ok = false, skipped = false, may_have_changed = false, error = ex.Message }); }
                 }
                 return Tuple.Create(0, !failed);
-            });
+            }, true);
             string refreshError = "";
             if (softwareChanged) try { session.RefreshSoftware(); } catch (Exception ex) { refreshError = ex.Message; }
             return new Dictionary<string, object> { { "dry_run", false }, { "saved", false }, { "rolled_back", failed }, { "success", !failed && refreshError.Length == 0 },
-                { "snapshot", backup }, { "operations", results.ToArray() }, { "refresh_error", refreshError },
+                { "outcome_unknown", refreshError.Length != 0 }, { "snapshot", backup }, { "operations", results.ToArray() }, { "refresh_error", refreshError },
                 { "note", failed ? "Failure occurred; V21 Transaction rolled back prior operations." : "Committed in V21 Transaction; project not saved to disk." } };
         }
     }

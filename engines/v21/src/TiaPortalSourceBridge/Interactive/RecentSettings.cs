@@ -28,7 +28,9 @@ namespace TiaPortalSourceBridge.Interactive
             {
                 try
                 {
-                    settings = new JavaScriptSerializer().Deserialize<RecentSettings>(File.ReadAllText(path, Encoding.UTF8));
+                    using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var reader = new StreamReader(stream, Encoding.UTF8, true))
+                        settings = new JavaScriptSerializer().Deserialize<RecentSettings>(reader.ReadToEnd());
                 }
                 catch
                 {
@@ -42,7 +44,14 @@ namespace TiaPortalSourceBridge.Interactive
 
         public void Save()
         {
-            File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(true));
+            string temp = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.WriteAllText(temp, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(true));
+                    if (File.Exists(FilePath)) File.Replace(temp, FilePath, null);
+                    else File.Move(temp, FilePath);
+                }
+                finally { if (File.Exists(temp)) File.Delete(temp); }
         }
     }
 }

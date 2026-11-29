@@ -14,6 +14,17 @@ internal static class IndexChecks
     private static void Check(bool ok, string text) { if (!ok) throw new Exception(text); checks++; }
     private static Dictionary<string, object> Map(object data) { return IndexJson.Map(data); }
     private static int Num(object data, string key) { return Convert.ToInt32(Map(data)[key]); }
+    private static Dictionary<string, object> CallerDependencies(ProjectIndexStore store)
+    {
+        var summaries = (object[])Map(store.Context("StateCaller",4,4))["objects"];
+        var caller = summaries.Cast<Dictionary<string,object>>().Single(s=>Convert.ToString(Map(s["identity"])["name"])=="StateCaller");
+        return Map(caller["static_dependencies"]);
+    }
+    private static bool HasDependencyEvidence(Dictionary<string,object> state,string target,string evidence)
+    {
+        return ((object[])state["evidence"]).Cast<Dictionary<string,object>>().Any(e=>
+            Convert.ToString(e["target"])==target && Convert.ToString(e["state"])==evidence);
+    }
     private static string Xml(string name, string body)
     { return "<Document><Engineering version='V17'/><SW.Blocks.FC ID='0'><AttributeList><Name>" + name + "</Name></AttributeList><ObjectList>" + body + "</ObjectList></SW.Blocks.FC></Document>"; }
     private static string Unit(string body)
@@ -21,13 +32,39 @@ internal static class IndexChecks
     private static IndexEntry Entry(string name, string stamp = "") { return IndexEntry.Create("plc.block", "PLC", "", name, "LAD", "1", "", "", stamp); }
     public static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--interrupt-index")
+        {
+            var child = new ProjectIndexStore(args[1], "V17");
+            child.Hydrate(child.Load().objects, e => {
+                if (e.name == "Second") Environment.Exit(71);
+                return Xml(e.name, "");
+            }, 2, false);
+            return 1;
+        }
         string root = Path.Combine(Path.GetTempPath(), "tia-index-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
         try
         {
+            if (args.Length == 1 && args[0] == "--benchmark")
+            {
+                var times = new List<long>();
+                for (int run = 0; run < 3; run++)
+                {
+                    var scale = new ProjectIndexStore(Path.Combine(root, "scale" + run + ".ap17"), "V17");
+                    scale.BuildCatalog(w => Enumerable.Range(0, 2000).Select(i => Entry("Station" + i, "1")).ToList());
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
+                    var result = scale.Hydrate(scale.Load().objects.Take(48), e => Xml(e.name, ""), 48, false, 60000);
+                    timer.Stop();
+                    Check(Num(result, "updated") == 48, "all benchmark objects committed");
+                    times.Add(timer.ElapsedMilliseconds);
+                }
+                Console.WriteLine("INDEX BENCHMARK 2000 catalog objects, 48 durable checkpoints, 3 runs (ms): " +
+                    string.Join(", ", times) + "; median=" + times.OrderBy(t => t).ElementAt(1));
+                return 0;
+            }
             var store = new ProjectIndexStore(Path.Combine(root, "test.ap17"), "V17");
             store.BuildCatalog(w => new List<IndexEntry> { Entry("A"), Entry("Ghost"), IndexEntry.Create("hardware", "hardware", "rack", "Rack") });
             var stampMethod = typeof(LiveIndexSource).GetMethod("SourceStamp", BindingFlags.NonPublic | BindingFlags.Static);
-            if (stampMethod != null) // Classic SDK adapter
+            if (stampMethod != null)
             {
                 var api = FormatterServices.GetUninitializedObject(stampMethod.GetParameters()[0].ParameterType);
                 Func<object,bool,string> stamp = (o,isBlock) => (string)stampMethod.Invoke(null,new object[]{api,o,isBlock});
@@ -39,6 +76,14 @@ internal static class IndexChecks
                 var block = new { ModifiedDate=now, InterfaceModifiedDate=now, CodeModifiedDate=now, IsConsistent=true };
                 var edit = new { ModifiedDate=now, InterfaceModifiedDate=now, CodeModifiedDate=now.AddTicks(1), IsConsistent=true };
                 Check(stamp(block,true)!=stamp(edit,true), "code-only edit changes block stamp");
+                var session=(TiaPortalSourceBridge.Openness.OpennessSession)FormatterServices.GetUninitializedObject(typeof(TiaPortalSourceBridge.Openness.OpennessSession));
+                typeof(TiaPortalSourceBridge.Openness.OpennessSession).GetProperty("Api").GetSetMethod(true).Invoke(session,new[]{api});
+                var exporter = new LiveIndexSource(session);
+                var verify = typeof(LiveIndexSource).GetMethod("VerifiedExport", BindingFlags.Instance | BindingFlags.NonPublic);
+                bool stampRejected=false;
+                try {verify.Invoke(exporter,new object[]{Entry("A",stamp(block,true)),edit,(Func<string>)(() => "snapshot")});}
+                catch(TargetInvocationException ex) {stampRejected=ex.InnerException is IOException;}
+                Check(stampRejected, "edit between catalog scan and authoritative live export is rejected");
             }
             string first = Xml("A", Unit("<CallInfo Name='Callee' BlockType='FC'/><Access Scope='GlobalVariable'><Symbol><Component Name='DB'/><Component Name='literal.dot'/></Symbol></Access>"));
             store.Hydrate(new[] { store.Load().objects[0] }, e => first, 1, false);
@@ -79,6 +124,8 @@ internal static class IndexChecks
             File.Delete(Path.Combine(store.Root, "content", store.Load().objects[0].content_hash + ".json"));
             Check(Num(store.References("Other", 0, 10), "total_matches") == 0, "missing content does not use in-memory ghost reference");
             store.Hydrate(store.Load().objects, e => second, 1, false);
+            Check(Num(store.References("Other", 0, 10), "total_matches") == 1 &&
+                Num(reopened.References("Other",0,10),"total_matches")==1,"same-hash content repair restores missing reverse edges in warm/cold lookup");
             // Old parser content can be upgraded from the source snapshot without a TIA call.
             string hash = store.Load().objects[0].content_hash, contentPath = Path.Combine(store.Root, "content", hash + ".json");
             var old = ContentIndexer.Parse(second); old.parser = "structure-v1"; old.references.Clear();
@@ -109,9 +156,117 @@ internal static class IndexChecks
             Check(Num(store.Status(), "ready") == 2, "scoped forced build preserves matching out-of-scope blocks");
             store.BuildCatalog(w => pair("changed"), true, false, true, "plc.");
             Check(Num(store.Status(), "ready") == 0 && Num(store.DashboardSummary(), "blocks_count") == 2, "forced rebuild rereads all eligible blocks; dashboard counts canonical kinds");
+            string interruptedPath = Path.Combine(root, "interrupted.ap17");
+            var damaged = new ProjectIndexStore(interruptedPath, "V17");
+            damaged.BuildCatalog(w => new List<IndexEntry> { Entry("First","1"), Entry("Second","1") });
+            using (var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                Assembly.GetExecutingAssembly().Location, "--interrupt-index \"" + interruptedPath + "\"") { UseShellExecute=false, CreateNoWindow=true }))
+            {
+                Check(child.WaitForExit(15000) && child.ExitCode == 71, "isolated worker stopped during second read");
+            }
+            Check(Num(damaged.Status(), "ready") == 1, "first checkpoint survives abrupt worker exit");
+            var toRead = new List<string>();
+            damaged.Hydrate(damaged.Load().objects, e => {toRead.Add(e.name); return Xml(e.name,"");}, 2, false);
+            Check(toRead.SequenceEqual(new[]{"Second"}), "successfully resumed from disk");
+            var firstEntry = damaged.Load().objects.First(); string dataPath = Path.Combine(damaged.Root,"content",firstEntry.content_hash+".json");
+            string sourcePath = Path.Combine(damaged.Root,"source",firstEntry.content_hash+".xml");
+            File.WriteAllText(dataPath, "broken");
+            Check(new ProjectIndexStore(interruptedPath,"V17").Content(firstEntry).hash == firstEntry.content_hash, "corrupt derived JSON rebuilt from verified source");
+            File.WriteAllText(dataPath, "null"); File.WriteAllText(sourcePath, Xml("Wrong",""));
+            bool ioRefused=false;try {damaged.IoSource(firstEntry);}catch(IOException){ioRefused=true;}
+            Check(ioRefused,"I/O snapshot and recovery readers verify archived source identity");
+            bool refused = false; try {new ProjectIndexStore(interruptedPath,"V17").Content(firstEntry);} catch (IOException) {refused=true;}
+            Check(refused && File.ReadAllText(dataPath)=="null", "corrupt source never published as current evidence");
+            damaged.Hydrate(new[]{firstEntry},e=>Xml(e.name,""),1,true);
+            Check(File.ReadAllText(sourcePath)==Xml("First",""),"confirmed live read repairs damaged source even with unchanged content hash");
+            File.WriteAllText(Path.Combine(damaged.Root,"dirty.json"), "{");
+            Check(Num(damaged.Status(),"ready")==0,"damaged invalidation marker makes all entries stale");
+            damaged.Hydrate(damaged.Load().objects,e=>Xml(e.name,""),2,false);
+            var sameGeneration = damaged.Hydrate(new[]{firstEntry}, e=>{
+                var other=new ProjectIndexStore(interruptedPath,"V17");
+                other.BuildCatalog(w=>new List<IndexEntry>{Entry("First","1"),Entry("Second","1")},false,true);
+                return Xml(e.name,"");
+            },1,true);
+            Check(Num(sameGeneration,"conflicts")==1,"catalog reconciliation during export requires revalidation");
+            damaged.BuildCatalog(w=>new List<IndexEntry>{Entry("Fresh")});
+            bool failedPublish=false;
+            using(File.Open(Path.Combine(damaged.Root,"catalog.json"),FileMode.Open,FileAccess.Read,FileShare.Read))
+                try { damaged.Hydrate(damaged.Load().objects,e=>Xml(e.name,""),1,true); } catch(IOException){failedPublish=true;}
+            Check(failedPublish && Num(damaged.Status(),"ready")==0,"uncommitted rows discarded after failed atomic replacement");
+            for(int i=0;i<145;i++)damaged.Hydrate(damaged.Load().objects,e=>Xml(e.name,Unit("<Note>"+i+"</Note>")),1,true);
+            var cache=(System.Collections.IDictionary)typeof(ProjectIndexStore).GetField("memory",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(damaged);
+            Check(cache.Count<=128,"long-lived store bounds parsed content generations");
+            var deps = new ProjectIndexStore(Path.Combine(root,"units.ap17"),"V17");
+            deps.BuildCatalog(w=>new List<IndexEntry>{
+                IndexEntry.Create("plc.block","PLC","","CallerOnly","LAD","1","U1","NS"),
+                IndexEntry.Create("plc.block","PLC","","SharedCallee","LAD","2","U1","NS"),
+                IndexEntry.Create("plc.block","PLC","","SharedCallee","LAD","3","U2","NS"),
+                IndexEntry.Create("plc.block","PLC","Sub","SharedCallee","LAD","4","U1","Other")});
+            deps.Hydrate(deps.Load().objects,e=>Xml(e.name,e.name=="CallerOnly"?Unit("<CallInfo Name='SharedCallee' BlockType='FC'/>"):""),4,false);
+            var related=(object[])Map(deps.Context("CallerOnly",4,2))["objects"];
+            Check(related.Length==2,"dependency candidates confined to matching PLC, Software Unit and namespace");
+            string depPath=Path.Combine(root,"deps.ap17");
+            var changing = new ProjectIndexStore(depPath,"V17");
+            Func<string,string,List<IndexEntry>> graphRows=(callee,typeStamp)=>new List<IndexEntry>{
+                Entry("StateCaller","fixed"),Entry(callee,"same"),
+                IndexEntry.Create("plc.type","PLC","","MyType","UDT",sourceStamp:typeStamp)};
+            Func<IndexEntry,string> readDependency=e=> e.name=="StateCaller" ?
+                Xml(e.name,Unit("<CallInfo Name='OriginalTarget' BlockType='FC'/>")).Replace("</Name></AttributeList>",
+                    "</Name><Interface><Sections><Section Name='Temp'><Member Name='v' Datatype='&quot;MyType&quot;'/></Section></Sections></Interface></AttributeList>") : Xml(e.name,"");
+            changing.BuildCatalog(w=>graphRows("OriginalTarget","1"));
+            changing.Hydrate(changing.Load().objects,readDependency,4,false);
+            var good=CallerDependencies(changing);
+            Check(Num(good,"checked_count")==2 && Num(good,"unresolved_or_pending")==0,"resolved call and type evidence");
+            var external = new ProjectIndexStore(depPath,"V17");
+            external.MarkDirty(new[]{"OriginalTarget"},"external change");
+            var marked=CallerDependencies(changing);
+            Check(HasDependencyEvidence(marked,"OriginalTarget","stale") && Convert.ToString(marked["source_state"])=="ready",
+                "cached caller plan rechecks current explicit dirty target without re-export");
+            Check(changing.DashboardSearch("original","PLC.BLOCK").Single().state=="stale" &&
+                changing.Load().objects.Single(e=>e.name=="OriginalTarget").state=="ready","query state does not mutate catalog");
+            changing.BuildCatalog(w=>graphRows("Renamed","2"));
+            var changedDeps=CallerDependencies(changing);
+            Check(HasDependencyEvidence(changedDeps,"OriginalTarget","unresolved_in_scope") && HasDependencyEvidence(changedDeps,"MyType","stale"),
+                "warmed context sees deleted name and modified type stamp");
+            var reexports = new List<string>();
+            changing.Hydrate(changing.Load().objects,e=>{reexports.Add(e.name);return readDependency(e);},4,false);
+            var freshDeps=CallerDependencies(new ProjectIndexStore(depPath,"V17"));
+            Check(!reexports.Contains("StateCaller") && Num(freshDeps,"unresolved_or_pending")==1 &&
+                HasDependencyEvidence(freshDeps,"OriginalTarget","unresolved_in_scope"),"cold lookup uses repaired type with unresolved original call");
+            string alternate=Path.Combine(root,"copy","deps.ap17");
+            var copied=new ProjectIndexStore(alternate,"V17");Directory.CreateDirectory(copied.Root);
+            string copyCatalog=Path.Combine(copied.Root,"catalog.json");File.Copy(Path.Combine(changing.Root,"catalog.json"),copyCatalog);
+            bool wrongPath=false;try{copied.Load();}catch(InvalidOperationException){wrongPath=true;}
+            Check(wrongPath,"copied same-name project/catalog rejected on read");
+            copied.BuildCatalog(w=>graphRows("Renamed","2"));
+            Check(Num(copied.Status(),"ready")==0 && copied.Load().objects.All(e=>e.content_hash==""),
+                "fresh catalog in a copied workspace does not inherit old records");
+            var legacy=IndexJson.Serializer().Deserialize<IndexCatalog>(File.ReadAllText(Path.Combine(changing.Root,"catalog.json")));
+            legacy.project_path_hash=null;
+            File.WriteAllText(Path.Combine(changing.Root,"catalog.json"),IndexJson.Serializer().Serialize(legacy));
+            var migrating=new ProjectIndexStore(depPath,"V17");
+            Check(Convert.ToString(Map(migrating.Status())["path_binding"])=="legacy_unverified","old schema stays readable with identity evidence");
+            migrating.BuildCatalog(w=>graphRows("Renamed","2"));
+            Check(Num(migrating.Status(),"ready")==0 && Convert.ToString(Map(migrating.Status())["path_binding"])=="matched",
+                "legacy stamps alone cannot prove cache reuse across workspaces");
             store.BuildCatalog(w => new List<IndexEntry> { Entry("Moved") }, false, true);
             Check(Num(store.References("Other", 0, 10), "total_matches") == 0, "removed identities disappear from reverse index");
             var server = (McpServer)FormatterServices.GetUninitializedObject(typeof(McpServer));
+            var mark=typeof(McpServer).GetMethod("InvalidateIndexBeforeMutation",BindingFlags.Instance|BindingFlags.NonPublic);
+            var argsForCompile=new Dictionary<string,object>{{"project_path",interruptedPath}};
+            bool refusedLockedIndex=false;
+            using(damaged.Lock())try {mark.Invoke(server,new object[]{"tia_compile_plc",argsForCompile});}
+                catch(TargetInvocationException ex){refusedLockedIndex=ex.InnerException is InvalidOperationException;}
+            Check(refusedLockedIndex,"write preflight fails before engineering when invalidation cannot be persisted");
+            var downloadArgs = new Dictionary<string,object>(argsForCompile) { {"confirm", true}, {"dry_run", true} };
+            using(damaged.Lock()) mark.Invoke(server,new object[]{"tia_simulation_download",downloadArgs});
+            downloadArgs["dry_run"] = false;
+            bool downloadStopped = false;
+            using(damaged.Lock()) try { mark.Invoke(server,new object[]{"tia_simulation_download",downloadArgs}); }
+                catch(TargetInvocationException ex){ downloadStopped = ex.InnerException is InvalidOperationException; }
+            Check(downloadStopped,"simulation apply must persist cache invalidation before compiling; dry-run performs no write");
+            mark.Invoke(server,new object[]{"tia_compile_plc",argsForCompile});
+            Check(Num(damaged.Status(),"ready")==0,"compile without confirm also invalidates cache");
             typeof(McpServer).GetField("projectIndex", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(server, store);
             typeof(McpServer).GetField("indexedProjectPath", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(server, Path.Combine(root, "test.ap17"));
             var request = new Dictionary<string, object> { { "block_name", "Moved" }, { "use_index", false } };
@@ -126,6 +281,21 @@ internal static class IndexChecks
 
             string ladder = "<FlgNet><Parts><Access UId='1' Scope='GlobalVariable'><Symbol><Component Name='DB'/><Component Name='lamp.Q50.0'/></Symbol></Access><Access UId='2' Scope='Address'><Address Area='Q' Type='Bit' BitOffset='400'/></Access><Part UId='3' Name='Contact'/><Part UId='4' Name='Coil'/></Parts><Wires><Wire><IdentCon UId='1'/><NameCon UId='3' Name='operand'/></Wire><Wire><IdentCon UId='2'/><NameCon UId='4' Name='operand'/></Wire><Wire><Powerrail/><NameCon UId='3' Name='in'/></Wire><Wire><NameCon UId='3' Name='out'/><NameCon UId='4' Name='in'/></Wire></Wires></FlgNet>";
             var c = ContentIndexer.Parse(Xml("Map", Unit(ladder)));
+            var ioIndex = new ProjectIndexStore(Path.Combine(root,"bindings.ap17"),"V17");
+            ioIndex.BuildCatalog(w=>new List<IndexEntry>{Entry("LadderMap","stable"),IndexEntry.Create("plc.tags","PLC","","Tags")});
+            string connector=ladder.Replace("<Component Name='DB'/><Component Name='lamp.Q50.0'/>","<Component Name='ValveInput'/>");
+            Func<string,string> tagXml=addr=>Xml("Tags","<SW.Tags.PlcTag><AttributeList><Name>ValveInput</Name><LogicalAddress>"+
+                addr+"</LogicalAddress></AttributeList></SW.Tags.PlcTag>").Replace("SW.Blocks.FC","SW.Tags.PlcTagTable");
+            ioIndex.Hydrate(ioIndex.Load().objects,e=>e.kind=="plc.tags"?tagXml("%I1.1"):Xml(e.name,Unit(connector)),2,false);
+            Func<Dictionary<string,object>> binding=()=>{
+                var objects=(object[])Map(ioIndex.Context("LadderMap",2,4))["objects"];
+                var row=objects.Cast<Dictionary<string,object>>().Single(o=>Convert.ToString(Map(o["identity"])["name"])=="LadderMap");
+                var mapping=Map(((object[])row["io_mappings"])[0]);return Map(((object[])mapping["source_addresses"])[0]);};
+            Check((string)binding()["address"]=="%I1.1","symbolic wire resolves through tag declaration");
+            ioIndex.MarkDirty(new[]{"Tags"},"address moved");
+            Check((string)binding()["table_state"]=="stale","warm context identifies stale address declaration");
+            ioIndex.Hydrate(ioIndex.Load().objects.Where(e=>e.kind=="plc.tags"),e=>tagXml("%I2.2"),1,false);
+            Check((string)binding()["address"]=="%I2.2" && (string)binding()["table_state"]=="ready","warm caller binds new tag address without re-export");
             Check(c.references.Any(r => r.relation == "reads" && r.target == "DB.\"lamp.Q50.0\""), "native contact read with literal dot");
             Check(c.references.Any(r => r.relation == "writes" && r.target == "%Q50.0"), "native coil absolute write");
             Check(c.facts.Any(f => f.kind == "direct_mapping" && f.text.Contains("%Q50.0")), "verified direct LAD mapping");

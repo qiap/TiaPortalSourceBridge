@@ -312,7 +312,7 @@ namespace TiaPortalSourceBridge.Openness
             string refreshError = "";
             if (softwareChanged) try { session.RefreshSoftware(); } catch (Exception ex) { refreshError = ex.Message; }
             return new Dictionary<string, object> { { "dry_run", false }, { "saved", false }, { "success", !failed && refreshError.Length == 0 },
-                { "snapshot", backup }, { "operations", results.ToArray() }, { "refresh_error", refreshError },
+                { "outcome_unknown", failed || refreshError.Length != 0 }, { "snapshot", backup }, { "operations", results.ToArray() }, { "refresh_error", refreshError },
                 { "note", "No save/download. Earlier successful actions remain if a later action fails; inspect the results before continuing." } };
         }
     }

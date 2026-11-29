@@ -7,29 +7,13 @@ using TiaPortalSourceBridge.Openness;
 
 namespace TiaPortalSourceBridge.Indexing
 {
-    internal sealed class LiveIndexSource
+    internal sealed partial class LiveIndexSource
     {
         private readonly OpennessSession session;
         private Dictionary<string, Dictionary<string, object>> hardwareRowsByPath;
         private bool hardwareFullSnapshotUnavailable;
         private ReflectionApi Api { get { return session.Api; } }
         internal LiveIndexSource(OpennessSession session) { this.session = session; }
-        internal static string SourceStamp(ReflectionApi api, object item, bool block)
-        {
-            // Partial timestamps from a protected object or older SDK cannot prove reuse.
-            try
-            {
-                if (!object.Equals(api.Get(item, "IsConsistent", false), true)) return "";
-                object modified = api.Get(item, "ModifiedDate", false), iface = api.Get(item, "InterfaceModifiedDate", false);
-                object code = block ? api.Get(item, "CodeModifiedDate", false) : modified;
-                if (!(modified is DateTime) || !(iface is DateTime) || !(code is DateTime)) return "";
-                var dates = new[] { (DateTime)modified, (DateTime)iface, (DateTime)code };
-                if (dates.Any(d => d == DateTime.MinValue)) return "";
-                return string.Join("|", dates.Select(d => d.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-            }
-            catch (System.Reflection.TargetInvocationException) { return ""; }
-        }
-
         internal List<IndexEntry> Catalog(bool hardware, List<string> warnings)
         {
             var rows = new List<IndexEntry>();
@@ -98,12 +82,19 @@ namespace TiaPortalSourceBridge.Indexing
                 return IndexJson.Serializer().Serialize(row);
             }
             var plc = session.SelectPlc(entry.owner); var ops = new BlockOperations(session, plc);
-            if (entry.kind == "plc.block") return ops.Read(entry.name, entry.group.Length == 0 ? "/" : entry.group);
+            if (entry.kind == "plc.block")
+            {
+                var block = ops.FindSingleBlockFast(entry.name, entry.group.Length == 0 ? "/" : entry.group);
+                return VerifiedExport(entry, block.Item, () => ops.Export(block.Item));
+            }
             if (entry.kind == "plc.tags") return ops.ReadTagTable(entry.name, entry.group);
             var item = ops.GetCachedTypes().SingleOrDefault(e => e.Name == entry.name && e.GroupPath == entry.group);
             if (item == null) { plc.InvalidateTypeCache(); item = ops.GetCachedTypes().Single(e => e.Name == entry.name && e.GroupPath == entry.group); }
             string temp = Path.Combine(Path.GetTempPath(), "tia-index-" + Guid.NewGuid().ToString("N") + ".xml");
-            try { Api.Invoke(item.Item, "Export", new FileInfo(temp), Api.EnumValue("Siemens.Engineering.ExportOptions", "WithDefaults")); return File.ReadAllText(temp); }
+            try { return VerifiedExport(entry, item.Item, () => {
+                Api.Invoke(item.Item, "Export", new FileInfo(temp), Api.EnumValue("Siemens.Engineering.ExportOptions", "WithDefaults"));
+                return File.ReadAllText(temp);
+            }); }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }
         internal static IndexContent Hardware(string json)

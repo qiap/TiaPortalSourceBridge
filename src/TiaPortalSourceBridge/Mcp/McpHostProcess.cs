@@ -141,7 +141,10 @@ namespace TiaPortalSourceBridge.Mcp
                 info.CreateNoWindow = true;
                 info.WorkingDirectory = toolRoot;
                 // 让宿主知道自己的父进程是谁：看板退出后它自行结束（先做完手上的请求）。
-                info.EnvironmentVariables["TIA_BRIDGE_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
+                using (var parent = Process.GetCurrentProcess()) {
+                    info.EnvironmentVariables["TIA_BRIDGE_PARENT_PID"] = parent.Id.ToString(CultureInfo.InvariantCulture);
+                    info.EnvironmentVariables["TIA_BRIDGE_PARENT_START_TICKS"] = parent.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture);
+                }
 
                 if (DashboardHostControl.IsPaused(configPath)) return;
                 Process child = Process.Start(info);
@@ -170,52 +173,18 @@ namespace TiaPortalSourceBridge.Mcp
 
         internal static int Stop(string configPath)
         {
-            string toolRoot = Path.GetDirectoryName(Path.GetFullPath(configPath));
-            string file = PidFile(toolRoot);
-            if (!File.Exists(file))
-            {
-                Console.WriteLine("没有找到 MCP 后台服务记录（" + file + "）；可能本来就未通过看板启动。");
-                return 1;
-            }
-
-            int pid;
-            string[] lines = File.ReadAllLines(file);
-            if (lines.Length == 0 || !int.TryParse(lines[0].Trim(), out pid) || pid <= 0)
-            {
-                Console.Error.WriteLine("PID 文件内容无效: " + file);
-                return 1;
-            }
-
-            try
-            {
-                using (Process target = Process.GetProcessById(pid))
-                {
-                    string image = target.MainModule == null ? "" : target.MainModule.FileName;
-                    if (!string.Equals(Path.GetFileName(image), "TiaPortalSourceBridge.exe", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Console.Error.WriteLine("PID " + pid + " 不是本工具进程（" + image + "），已拒绝结束，请手工核对。");
-                        return 1;
-                    }
-
-                    target.Kill();
-                    target.WaitForExit(5000);
-                    Console.WriteLine("已结束 MCP 服务进程 " + pid + "。");
+            try {
+                var actual = DashboardHostControl.Status(configPath);
+                if (actual.state=="stopped") { Console.WriteLine("MCP 服务已停止。"); return 0; }
+                if (actual.state!="running" || !actual.pid.HasValue)
+                    throw new InvalidOperationException("无法确认当前配置下可停止的 MCP 服务，请核对实例状态。");
+                using (var process=Process.GetProcessById(actual.pid.Value)) {
+                    DashboardHostControl.Stop(configPath, actual.generation, actual);
+                    if (!process.WaitForExit(8000)) throw new TimeoutException("已收到停止请求回执，进程仍在退出中。");
+                    if (process.ExitCode!=0) throw new InvalidOperationException("MCP 服务退出码：" + process.ExitCode);
                 }
-
-                DeletePidFile(toolRoot);
-                return 0;
-            }
-            catch (ArgumentException)
-            {
-                Console.WriteLine("MCP 服务进程 " + pid + " 已不存在，清理记录。");
-                DeletePidFile(toolRoot);
-                return 0;
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine("结束 MCP 服务失败: " + ex.Message);
-                return 1;
-            }
+                Console.WriteLine("MCP 服务已完成退出。"); return 0;
+            } catch (Exception ex) { Console.Error.WriteLine("停止 MCP 服务失败：" + ex.Message); return 1; }
         }
     }
 }

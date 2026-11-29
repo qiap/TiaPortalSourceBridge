@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -24,7 +24,7 @@ namespace TiaPortalSourceBridge.Mcp
         private readonly StreamWriter input;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024, RecursionLimit = 128 };
         private readonly int timeoutMs;
-        private readonly object logGate = new object();
+        private readonly DiagnosticLogWriter workerLog;
         private readonly string logPath;
         private Task<string> pending;
         private int requestId;
@@ -32,7 +32,8 @@ namespace TiaPortalSourceBridge.Mcp
         private object lateResult;
         private string lateTool;
         private bool disposed;
-        private bool broken;
+        private bool broken, pendingMutation;
+        private readonly bool ownedEngineeringWorker;
 
         internal ProjectWorker(string executable, string configPath, string identity, int timeoutMs = 0)
         {
@@ -43,6 +44,7 @@ namespace TiaPortalSourceBridge.Mcp
             string key;
             using (var sha = SHA256.Create()) key = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity.ToUpperInvariant()))).Replace("-", "").Substring(0, 20);
             logPath = Path.Combine(directory, key + ".log");
+            workerLog = new DiagnosticLogWriter(logPath);
             var start = new ProcessStartInfo(executable, "mcp-project-worker --config " + Quote(configPath))
             {
                 UseShellExecute = false, CreateNoWindow = true,
@@ -50,13 +52,13 @@ namespace TiaPortalSourceBridge.Mcp
                 StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false)
             };
             start.EnvironmentVariables[PortalRoute.WorkerEnvironmentKey] = PortalRoute.FromIdentity(identity);
+            ownedEngineeringWorker = !identity.StartsWith("local:",StringComparison.OrdinalIgnoreCase);
+            WorkerParentLifetime.Configure(start,ownedEngineeringWorker);
             process = new Process { StartInfo = start };
             process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
             {
                 if (e.Data == null) return;
-                try { lock (logGate) File.AppendAllText(logPath, DateTime.UtcNow.ToString("o") + " " + e.Data + Environment.NewLine, new UTF8Encoding(false)); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                workerLog.WriteLine(DateTime.UtcNow.ToString("o") + " " + e.Data);
             };
             if (!process.Start()) throw new InvalidOperationException("无法启动项目后台进程。");
             // The pipe protocol stays UTF-8 even when mcp-host runs in a legacy Chinese console.
@@ -103,10 +105,11 @@ namespace TiaPortalSourceBridge.Mcp
             if (!IsAlive || broken) throw new IOException("项目后台进程不可用；不会自动重放操作，请核实后显式调用 tia_connect。日志：" + logPath);
             requestId++;
             pendingTool = tool;
+            pendingMutation = ProjectOperationGuard.IsMutation(tool,arguments);
+            if (tool!="tia_connection_status" && tool!="tia_list_open_projects") { lateResult=null; lateTool=null; }
             try
             {
-                input.WriteLine(json.Serialize(new { jsonrpc = "2.0", id = requestId, method = "tools/call", @params = new { name = tool, arguments = arguments } }));
-                pending = process.StandardOutput.ReadLineAsync();
+                pending = SendReceive(json.Serialize(new { jsonrpc = "2.0", id = requestId, method = "tools/call", @params = new { name = tool, arguments = arguments } }));
                 if (!pending.Wait(timeoutMs)) throw new TimeoutException("项目请求超时，后台操作可能仍在执行；不会重试或终止写入。请查询 tia_connection_status。日志：" + logPath);
                 string line = pending.GetAwaiter().GetResult();
                 pending = null;
@@ -115,13 +118,29 @@ namespace TiaPortalSourceBridge.Mcp
             catch (TimeoutException) { throw; }
             catch { broken = true; throw; }
         }
+        private async Task<string> SendReceive(string line)
+        {
+            await input.WriteLineAsync(line).ConfigureAwait(false);
+            return await process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
+        }
+
+        internal bool AwaitingLateResult { get { return pending != null; } }
+
         public void Dispose()
         {
             if (disposed) return;
             disposed = true;
             // EOF lets a running request finish, then releases Openness. Never kill a possible write.
             try { input.Close(); } catch (IOException) { } catch (InvalidOperationException) { }
-            if (!IsBusy) try { process.WaitForExit(2000); } catch (InvalidOperationException) { }
+            // An attached project/discovery helper doing a confirmed read can be reclaimed if Openness hangs.
+            // Local simulation workers and a worker handling a mutation are never forcibly stopped here.
+            if (!IsBusy || (ownedEngineeringWorker && !pendingMutation)) {
+                try {
+                    if (!process.WaitForExit(2000) && ownedEngineeringWorker && !pendingMutation) {
+                        process.Kill(); process.WaitForExit(2000);
+                    }
+                } catch (InvalidOperationException) {} catch (System.ComponentModel.Win32Exception) {}
+            }
             process.Dispose();
         }
     }
