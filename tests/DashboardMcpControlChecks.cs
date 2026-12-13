@@ -33,8 +33,10 @@ internal static class DashboardMcpControlChecks
             WorkerParentLifetime.Leave();return 0;
         }
         if(args.Length>1 && args[0]=="mcp-project-worker") {
+            // Match the real worker. A UTF-8 .NET Framework parent can put a BOM on the redirected pipe.
+            Console.InputEncoding=new UTF8Encoding(false);
             var json=new JavaScriptSerializer();
-            var request=(Dictionary<string,object>)json.DeserializeObject(Console.ReadLine());
+            var request=(Dictionary<string,object>)json.DeserializeObject(Console.ReadLine().TrimStart('\uFEFF'));
             var arguments=(Dictionary<string,object>)request["params"];
             var data=(Dictionary<string,object>)arguments["arguments"];
             File.WriteAllText((string)data["ready"],"active");
