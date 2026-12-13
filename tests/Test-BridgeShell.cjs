@@ -15,6 +15,14 @@ const fixture=require('./workbench-fixture.cjs');
   p.setDefaultTimeout(4000);
   try{
     await p.waitForSelector('#journalFilters button');
+    const mark=p.locator('img.bridge-mark');
+    assert.ok(await mark.isVisible());
+    const icon=await mark.evaluate(async img=>{
+      await img.decode();
+      return {src:img.src,width:img.naturalWidth,favicon:document.querySelector('link[rel="icon"]').href};
+    });
+    assert.equal(icon.src,icon.favicon);
+    assert.ok(icon.width>0);
     assert.equal(await p.locator('#executionRows tr').count(),7);
     await p.locator('.journal-repeat').click();
     assert.equal(await p.locator('#executionRows tr').count(),8);
