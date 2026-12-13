@@ -14,7 +14,10 @@ def rpc(exe,cfg,calls):
     assert all('result' in x for x in rows),rows
     return [x['result'] for x in rows]
 with tempfile.TemporaryDirectory(prefix='tia-block-read-') as temp:
-    root=pathlib.Path(temp);main=root/'TiaPortalSourceBridge.exe';shutil.copy2(sys.argv[1],main)
+    # Windows runners can provide TEMP as RUNNER~1. Match the full .NET path before
+    # constructing both project identities, keeping the exact routing assertions.
+    root=pathlib.Path(temp).resolve(strict=True)
+    main=root/'TiaPortalSourceBridge.exe';shutil.copy2(sys.argv[1],main)
     engine=root/'engines/v21';v21=engine/'src/TiaPortalSourceBridge/bin/Release/net48/TiaPortalSourceBridge.exe';v21.parent.mkdir(parents=True);shutil.copy2(sys.argv[2],v21)
     configs={}
     for version,directory in [('V17',root),('V21',engine)]:
