@@ -30,6 +30,66 @@ internal static class IndexChecks
     private static string Unit(string body)
     { return "<SW.Blocks.CompileUnit ID='1'><AttributeList><NetworkSource>" + body + "</NetworkSource></AttributeList></SW.Blocks.CompileUnit>"; }
     private static IndexEntry Entry(string name, string stamp = "") { return IndexEntry.Create("plc.block", "PLC", "", name, "LAD", "1", "", "", stamp); }
+    private static void CheckReadbackPublication(string root)
+    {
+        string path=Path.Combine(root,"readback.ap17");
+        var store=new ProjectIndexStore(path,"V17");
+        var peer=new ProjectIndexStore(path,"V17");
+        var a=Entry("A","a1"); var b=Entry("B","b1");
+        var twin=IndexEntry.Create("plc.block","PLC2","","A","LAD","1",sourceStamp:"a2");
+        var panel=IndexEntry.Create("hmi.screens","Panel","","A","HMI");
+        var rows=new List<IndexEntry>{a,b,twin,panel};
+        store.BuildCatalog(w=>rows);
+        store.Hydrate(rows,e=>Xml(e.name,""),4,false);
+        string xml=Xml("A",Unit("<CallInfo Name='UpdatedTarget' BlockType='FC'/>"));
+        var updates=new Dictionary<string,string>{{a.id,xml},{b.id,Xml("B","")}};
+        var stamps=new Dictionary<string,string>{{a.id,"changed"}};
+        string bFile=Path.Combine(store.Root,"source",b.content_hash+".xml");
+        var oldTime=File.GetLastWriteTimeUtc(bFile);
+        string first=store.MarkDirtyIds(new[]{a.id,a.id},"first");
+        Check(Num(peer.Status(),"ready")==3 && Num(peer.Status(),"stale")==1 &&
+            peer.DashboardSearch("A","").Count(e=>e.state=="stale")==1,"ID target ignores namesakes across owners and kinds");
+        Check(store.PublishVerified(first,updates,stamps)==0 && Num(store.Status(),"stale")==1,
+            "readback cannot publish a different object's unclaimed data");
+        string revision=peer.MarkDirtyIds(new[]{a.id,b.id},"second");
+        Check(store.PublishVerified(first,new Dictionary<string,string>{{a.id,xml}},stamps)==0,
+            "old revision loses to a newer invalidation");
+        Check(store.PublishVerified(revision,updates,stamps)==2 && Num(peer.Status(),"ready")==4 &&
+            Num(peer.References("UpdatedTarget",0,1),"total_matches")==1,"verified batch and reverse edges visible in another store");
+        Check(File.GetLastWriteTimeUtc(bFile)==oldTime,"unchanged source snapshot is reused");
+        Check(store.Load().objects.Single(e=>e.id==a.id).source_stamp=="changed" &&
+            store.Load().objects.Single(e=>e.id==b.id).source_stamp=="","stamps refreshed or cleared after publication");
+        Check(peer.PublishVerified(revision,updates,stamps)==0,"consumed revision cannot replay");
+        string target=store.MarkDirtyIds(new[]{a.id,b.id},"bad XML");
+        bool refused=false;
+        try { store.PublishVerified(target,new Dictionary<string,string>{{a.id,Xml("A","")},{b.id,Xml("Other","")}},null); }
+        catch(InvalidDataException) { refused=true; }
+        Check(refused && Num(peer.Status(),"stale")==2 && Num(peer.References("UpdatedTarget",0,1),"total_matches")==1,
+            "identity mismatch leaves complete previous batch and dirty overlay intact");
+        peer.MarkDirty(new[]{"A"},"other pending write");
+        string latest=store.MarkDirtyIds(new[]{a.id},"partial write");
+        Check(store.PublishVerified(latest,new Dictionary<string,string>{{a.id,Xml("A","")}},stamps)==1 &&
+            Num(peer.Status(),"stale")==3 && Num(peer.References("UpdatedTarget",0,1),"total_matches")==0,
+            "other IDs and broad name invalidations survive publication");
+        store.Hydrate(store.Load().objects,e=>Xml(e.name,""),4,false);
+        var newBlock=Entry("Added","v1");
+        string adding=store.MarkDirtyIds(new[]{newBlock.id},"new block");
+        Check(store.PublishVerified(adding,new Dictionary<string,string>{{newBlock.id,Xml("Added","")}},null,new[]{newBlock})==1 &&
+            Num(peer.Status(),"ready")==5,"verified new block enters catalog atomically");
+        peer.MarkDirtyIds(new[]{panel.id},"pending HMI");
+        var next=Entry("Moved","v2");
+        store.BuildCatalog(w=>new List<IndexEntry>{Entry("A","changed"),next},false,true,true,"plc.block",e=>e.owner=="PLC");
+        Check(Num(peer.Status(),"total")==4 && Num(peer.Status(),"ready")==2 && Num(peer.Status(),"stale")==1 &&
+            peer.Load().objects.Single(e=>e.id==panel.id).state=="stale","scoped merge replaces only one owner, preserving earlier dirty and ready states");
+        var counts=Map(peer.DashboardSummary());
+        Check(Num(counts,"pending")==2 && Num(counts,"catalog_only")==1 &&
+            ((object[])counts["layers"]).Cast<Dictionary<string,object>>().All(x=>Num(x,"pending")==Num(x,"total")-Num(x,"ready")),
+            "dashboard and per-layer counters agree");
+        var token=peer.MarkDirtyIds(new[]{a.id},"race with authoritative live read");
+        store.Hydrate(store.Load().objects.Where(e=>e.id==a.id),e=>Xml("A",""),1,false);
+        Check(peer.PublishVerified(token,new Dictionary<string,string>{{a.id,xml}},stamps)==0 &&
+            Num(store.References("UpdatedTarget",0,1),"total_matches")==0,"late publication cannot overwrite a later live read");
+    }
     private static void CheckIndexerPathsAndLinks()
     {
         string deep = "<Member Name='Outer'><Sections><Section><Member Name='A.B'><Member Name='A&amp;B' Datatype='DInt'/></Member></Section></Sections></Member>";
@@ -83,6 +143,7 @@ internal static class IndexChecks
         {
             TagTableCacheChecks.Run(Check, false);
             CheckIndexerPathsAndLinks();
+            CheckReadbackPublication(root);
             if (args.Length == 1 && args[0] == "--benchmark")
             {
                 var times = new List<long>();
@@ -162,8 +223,11 @@ internal static class IndexChecks
             store.BuildCatalog(w => new List<IndexEntry> { Entry("A"), Entry("New") }, false, true, false);
             Check(store.Load().removed == 1 && store.Load().added == 1, "reconcile additions and deletions");
             Check(store.Load().objects.Any(e => e.kind == "hardware"), "omitted hardware is not deleted");
-            Check(store.Load().objects.First(e => e.name == "A").state == "ready", "catalog reconciliation retains content coverage");
+            Check(store.Load().objects.First(e => e.name == "A").state == "unverified" && Num(store.Status(),"ready")==0 &&
+                Num(store.DashboardSummary(),"unverified")==1, "reconnection cannot verify unstamped snapshots");
             Check(store.Load().objects.First(e => e.name == "A").freshness == "unverified_snapshot", "catalog is not proof of freshness");
+            Check(Num(store.Hydrate(store.Select("plc.block","PLC","","A"), e=>first,1,false),"updated")==1,
+                "unverified rows hydrate on demand without force");
             store.BuildCatalog(w => new List<IndexEntry> { Entry("A") });
             Check(store.Load().objects[0].state == "stale", "explicit refresh invalidates unstamped content");
             string second = Xml("A", Unit("<CallInfo Name='Other' BlockType='FC'/>"));
@@ -312,8 +376,27 @@ internal static class IndexChecks
                 "legacy stamps alone cannot prove cache reuse across workspaces");
             store.BuildCatalog(w => new List<IndexEntry> { Entry("Moved") }, false, true);
             Check(Num(store.References("Other", 0, 10), "total_matches") == 0, "removed identities disappear from reverse index");
-            var server = (McpServer)FormatterServices.GetUninitializedObject(typeof(McpServer));
+            // Initialize the worker's pending refresh queue. No server loop or TIA session is started.
+            var stdout = Console.Out;
+            using (var server = new McpServer(Path.Combine(root,"test-config.json"),true))
+            {
+            Console.SetOut(stdout);
             var mark=typeof(McpServer).GetMethod("InvalidateIndexBeforeMutation",BindingFlags.Instance|BindingFlags.NonPublic);
+            var due=typeof(McpServer).GetMethod("NeedsCheck",BindingFlags.Static|BindingFlags.NonPublic);
+            if(due!=null)
+            {
+                var policy=new IndexMaintenanceSettings();
+                Func<long,long,bool,bool> eligible=(idle,elapsed,pending)=>
+                    (bool)due.Invoke(null,new object[]{policy,idle,elapsed,pending});
+                Check(!eligible(4999,60000,true) && eligible(5000,0,true),"coalesced checks wait for five idle seconds");
+                Check(!eligible(29000,60000,false) && !eligible(60000,29999,false) && eligible(30000,30000,false),
+                    "catalog timer only fires after both interval and foreground quiet period");
+                policy.enabled=false;
+                Check(!eligible(90000,90000,true),"disabling automation suppresses background reads");
+                var dry=new Dictionary<string,object>{{"project_path",interruptedPath},{"dry_run",true},{"confirm",true}};
+                using(damaged.Lock()) mark.Invoke(server,new object[]{"tia_import_local_files",dry});
+                Check(!eligible(0,90000,true),"foreground wins over stale schedule");
+            }
             var argsForCompile=new Dictionary<string,object>{{"project_path",interruptedPath}};
             bool refusedLockedIndex=false;
             using(damaged.Lock())try {mark.Invoke(server,new object[]{"tia_compile_plc",argsForCompile});}
@@ -339,6 +422,7 @@ internal static class IndexChecks
             Check(payload.ContainsKey("index_context"), "direct reader receives index evidence without client cooperation");
             var audit = Map(((Dictionary<string, object>)response["_meta"])["project_index"]);
             Check(Convert.ToBoolean(audit["index_used"]) && Convert.ToString(audit["lookup_phase"]) == "before_live_operation", "server audit proves lookup before live read");
+            }
 
             string ladder = "<FlgNet><Parts><Access UId='1' Scope='GlobalVariable'><Symbol><Component Name='DB'/><Component Name='lamp.Q50.0'/></Symbol></Access><Access UId='2' Scope='Address'><Address Area='Q' Type='Bit' BitOffset='400'/></Access><Part UId='3' Name='Contact'/><Part UId='4' Name='Coil'/></Parts><Wires><Wire><IdentCon UId='1'/><NameCon UId='3' Name='operand'/></Wire><Wire><IdentCon UId='2'/><NameCon UId='4' Name='operand'/></Wire><Wire><Powerrail/><NameCon UId='3' Name='in'/></Wire><Wire><NameCon UId='3' Name='out'/><NameCon UId='4' Name='in'/></Wire></Wires></FlgNet>";
             var c = ContentIndexer.Parse(Xml("Map", Unit(ladder)));

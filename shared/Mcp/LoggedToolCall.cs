@@ -35,7 +35,7 @@ namespace TiaPortalSourceBridge.Mcp
                 if (!snapshot && forwardEngineering != null && forwardEngineering(name,args,out forwarded)) return forwarded;
                 if (_projects != null) {
                     var target = new[] { project, StringArg(args, "plc_name"), StringArg(args, "block_name"), StringArg(args, "table_name") };
-                    log = ExecutionLog.Begin(_configPath, "MCP", name, string.Join(" · ", target.Where(s => !string.IsNullOrWhiteSpace(s))));
+                    log = ExecutionLog.Begin(_configPath, "MCP", name, string.Join(" · ", target.Where(s => !string.IsNullOrWhiteSpace(s))), StringArg(args, "bridge_operation_id"));
                 }
                 if (_projects == null && !string.IsNullOrWhiteSpace(project) && !snapshot) {
                     bool mutation = ProjectOperationGuard.IsMutation(name,args);

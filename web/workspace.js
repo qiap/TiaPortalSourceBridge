@@ -46,8 +46,6 @@
   subviews($('tab-diff'),[['源码快照与影响',$('reviewCapture').closest('section')],['历史备份差异',document.querySelector('.diff-container')]]);
   const ioCards=Array.from($('tab-io').children).filter(x=>x.classList.contains('card'));if(ioCards.length>=2)subviews($('tab-io'),[['点位与引用',ioCards[0]],['Excel 对账与写回',ioCards[1]]]);
   const stepbar=n('div',null,'step-nav');stepbar.setAttribute('aria-label','机构生成步骤');$('cyStatus').after(stepbar);
-  const steps=[['1 选择样板','cyHost'],['2 名称与点位','cyBinding'],['3 核对修改','cyResult'],['4 执行结果','cyApplyPanel']];
-  steps.forEach(([title,id],i)=>{const b=button(title,()=>{$(id).scrollIntoView({behavior:'smooth',block:'start'});});stepbar.append(b);window.BridgeUI.watch('cyStatus',()=>{const el=$(id);b.disabled=!el||el.hidden||!!el.closest('[hidden]');b.title=b.disabled?'完成前面的步骤后此区域才会出现':'';b.setAttribute('aria-current',!b.disabled&&i===steps.filter(x=>$(x[1])&&!$(x[1]).hidden&&!$(x[1]).closest('[hidden]')).length-1?'step':'false');});});
   // Persistent tasks from disk, plus the established cylinder recovery history.
   const tasks=tab('tasks','任务中心'),card=n('section',null,'card');tasks.append(card);const slot=n('div');slot.id='tasksExecutionSlot';tasks.append(slot);const heading=n('div',null,'workspace-heading');heading.append(n('h2','任务中心'),button('刷新执行记录',()=>loadTasks(true)));card.append(heading);
   const nav=document.querySelector('nav.nav-tabs');nav.children[0].after(nav.querySelector('[data-tab="tasks"]'));nav.querySelector('[onclick*="diff"]').after(nav.querySelector('[data-tab="maintenance"]'));
@@ -63,12 +61,51 @@
     if(row.kind==='hmi'){window.switchTab('cylinder');$('hmiCompanionName').closest('details').open=true;$('hmiCompanionName').value=row.hmi_name;$('hmiCompanionName').dispatchEvent(new Event('input'));$('hmiCompanionJob').value=row.id;$('hmiCompanionJob').dispatchEvent(new Event('input'));$('hmiCompanionCheck').click();return;}
     if(row.kind==='peripheral'){const t=target();try{const response=await fetch('/api/io/peripheral/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...t,instance_name:row.instance_name,run_id:row.id})});const data=await response.json();if(JSON.stringify(t)!==JSON.stringify(target()))return;if(!response.ok)throw Error(data.error);result(taskDetail.id,data);}catch(e){notice.textContent=e.message;} }
   }
-  function renderTasks(){body.replaceChildren();const table=n('table'),head=table.createTHead().insertRow();['最近更新','任务','状态','工程保存','操作'].forEach(x=>head.append(n('th',x)));const q=search.value.toLowerCase();const filtered=records.filter(r=>(filter.value==='all'||filter.value==='active'&&!['completed','verified_unsaved','preflight_ready','preview','archived','stopped','cancelled'].includes(r.state)||filter.value==='completed'&&['completed','archived','verified_unsaved','preflight_ready'].includes(r.state)||filter.value===r.state)&&[r.title,r.id,r.message].join(' ').toLowerCase().includes(q));
-    const tbody=table.createTBody();for(const r of filtered){const tr=tbody.insertRow();tr.append(n('td',r.updated?new Date(r.updated).toLocaleString():'时间未知'),n('td',r.title,'task-row-title'),n('td',state(r.state)),n('td',r.saved===true?'已保存':r.saved===false?'未确认保存':'—'));const cell=n('td');cell.append(button('打开记录',()=>openTask(r)));tr.append(cell);}body.append(table);if(!filtered.length)body.append(n('p','当前筛选没有记录。'));
+  const kinds={source:'源码',hmi:'HMI 联动',parameter:'参数',peripheral:'外设仿真',download:'仿真装载',cylinder:'机构',tag:'变量表',logic_plan:'触点'};
+  const kindBar=n('div',null,'task-filters');kindBar.setAttribute('aria-label','任务类型');
+  let selectedKind='';
+  controls.before(kindBar);
+  function renderTasks(){
+    const buckets=new Map();
+    for(const r of records){const type=r.kind||'other';buckets.set(type,(buckets.get(type)||0)+1);}
+    if(!buckets.has(selectedKind))selectedKind='';
+    const key=JSON.stringify([selectedKind,...buckets]);
+    if(key!==kindBar.dataset.key){
+      kindBar.dataset.key=key;kindBar.replaceChildren();
+      for(const [kind,count] of [['',records.length],...buckets]){
+        const name=kind?(Object.hasOwn(kinds,kind)?kinds[kind]:kind):'全部类型';
+        const tab=button(name,()=>{selectedKind=kind;renderTasks();});
+        tab.append(n('span',count));tab.setAttribute('aria-pressed',String(kind===selectedKind));kindBar.append(tab);
+      }
+      kindBar.hidden=buckets.size<2;
+    }
+    const q=search.value.trim().toLowerCase();
+    const done=['completed','archived','verified_unsaved','preflight_ready'];
+    const filtered=records.filter(r=>(!selectedKind||selectedKind===(r.kind||'other')) &&
+      (filter.value==='all'||filter.value==='active'&&![...done,'preview','stopped','cancelled'].includes(r.state) ||
+       filter.value==='completed'&&done.includes(r.state)||filter.value===r.state) &&
+      [r.title,r.id,r.message,r.kind,state(r.state)].join(' ').toLowerCase().includes(q));
+    body.replaceChildren();
+    if(!filtered.length){body.append(n('p',records.length?'当前筛选没有记录。':'当前工程暂无任务记录。'));return;}
+    const table=n('table'),head=table.createTHead().insertRow();
+    ['最近更新','任务','状态','工程保存','操作'].forEach(x=>head.append(n('th',x)));
+    const tbody=table.createTBody();
+    for(const r of filtered){
+      const tr=tbody.insertRow(), title=n('td',r.title,'task-row-title');
+      if(r.id) title.append(n('small',r.id));
+      const status=n('td');
+      const tone=done.includes(r.state)?'green':r.state==='failed'?'red':r.state==='running'?'blue':'amber';
+      status.append(n('span',state(r.state),'badge badge-'+tone));
+      tr.append(n('td',r.updated?new Date(r.updated).toLocaleString():'时间未知'),title,status,n('td',r.saved===true?'已保存':r.saved===false?'未确认保存':'—'));
+      const cell=n('td');cell.append(button('打开记录',()=>openTask(r)));tr.append(cell);
+    }
+    body.append(table);
   }
+  const clearFilters=button('清空筛选',()=>{filter.value='all';search.value='';selectedKind='';renderTasks();});
+  controls.append(clearFilters);
   filter.onchange=search.oninput=renderTasks;
   async function loadTasks(force=false){const t=target(),key=JSON.stringify(t);if(loading||!t.target_token||!force&&Date.now()-stamp<5000)return;loading=true;const ticket=++serial;try{const query=new URLSearchParams(t);const responses=await Promise.all([fetch('/api/io/tasks?'+query,{cache:'no-store'}),fetch('/api/io/cylinder-history?'+query+'&limit=100',{cache:'no-store'})]);const data=await Promise.all(responses.map(r=>r.json()));if(ticket!==serial||key!==JSON.stringify(target()))return;if(!responses[0].ok)throw Error(data[0].error||'任务记录读取失败');records=[...(data[0].jobs||[]),...(responses[1].ok?data[1].jobs||[]:[]).map(r=>({...r,kind:'cylinder',title:'机构生成 · '+(r.cylinder_name||r.instance_name||r.id)}))].sort((a,b)=>String(b.updated||'').localeCompare(String(a.updated||'')));notice.textContent='当前工程近期 '+records.length+' 条记录 · '+new Date().toLocaleTimeString()+' 更新。'+(data[0].warnings||[]).join(' ')+(responses[1].ok?'':' 机构记录暂未读取成功。');renderTasks();const selected=parameterPicker.value;parameterPicker.replaceChildren(new Option('选择已归档参数',''),...records.filter(r=>r.kind==='parameter').map(r=>new Option(new Date(r.updated).toLocaleString()+' · '+r.id.slice(0,8),r.id)));parameterPicker.value=selected;stamp=Date.now();}catch(e){notice.textContent='读取失败：'+e.message+'。保留上次列表，不会重放任务。';}finally{loading=false;}}
-  window.BridgeUI.watch('taskFilter',()=>{const key=JSON.stringify(target());if(scope!==key){scope=key;serial++;records=[];stamp=0;body.replaceChildren();taskDetail.replaceChildren();notice.textContent='选择工程与 PLC 后读取记录。';parameterPicker.replaceChildren(new Option('选择已归档参数',''));}if(tasks.classList.contains('active'))loadTasks();});
+  window.BridgeUI.watch('taskFilter',()=>{const key=JSON.stringify(target());if(scope!==key){scope=key;serial++;records=[];stamp=0;selectedKind="";kindBar.replaceChildren();kindBar.dataset.key="";body.replaceChildren();taskDetail.replaceChildren();notice.textContent='选择工程与 PLC 后读取记录。';parameterPicker.replaceChildren(new Option('选择已归档参数',''));}if(tasks.classList.contains('active'))loadTasks();});
   window.addEventListener('bridge-tab-change',e=>{if(e.detail==='tasks'||e.detail==='maintenance')loadTasks(true);});
   const header=n('div',null,'source-badge');header.id='workspaceConnection';header.setAttribute('role','status');document.querySelector('main').prepend(header);let lastConnected=0;
   window.addEventListener('bridge-status',e=>{if(e.detail.ok)lastConnected=Date.now();header.textContent=e.detail.ok?'已连接看板 · '+(target().project_path.split(/[\\/]/).pop()||'未选择工程')+' · '+(target().plc_name||'未选择 PLC')+' · 状态更新于 '+new Date().toLocaleTimeString()+'。工程源码需在对应页面重新读取。':'看板连接中断 · 最后成功更新 '+(lastConnected?new Date(lastConnected).toLocaleTimeString():'未知')+'。当前显示可能过期，请重新打开看板启动程序；不要重复提交写入。';});header.textContent='正在连接看板…';

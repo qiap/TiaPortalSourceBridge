@@ -106,9 +106,13 @@ namespace TiaPortalSourceBridge.Indexing
     {
         public bool all { get; set; }
         public List<string> names { get; set; }
+        // ids is the union of pending invalidations. Only the most recent writer
+        // can publish readbacks, and only for its own subset.
+        public List<string> ids { get; set; }
+        public List<string> publish_ids { get; set; }
         public string reason { get; set; }
         public string revision { get; set; }
-        public IndexDirty() { names = new List<string>(); }
+        public IndexDirty() { names = new List<string>(); ids = new List<string>(); publish_ids = new List<string>(); }
     }
     internal static class IndexJson
     {

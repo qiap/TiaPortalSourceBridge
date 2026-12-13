@@ -4,10 +4,40 @@
   const filter = document.getElementById('executionFilter');
   const names = { trust: '注册白名单', 'build-index': '建立工程索引', export: '导出源码', import: '导入源码', compile: '编译 PLC', 'io-read': '读取 I/O 表',
     tia_compile_plc: '编译 PLC', tia_read_block: '读取程序块', tia_read_source: '读取源码', tia_list_blocks: '列出程序块', tia_build_project_index: '建立工程索引' };
+  Object.assign(names,{tia_list_open_projects:'列出已打开工程',tia_connect:'连接工程',tia_disconnect:'断开工程连接',
+    tia_import_local_files:'批量导入本地文件',tia_list_plcs:'列出 PLC',tia_read_blocks:'批量读取程序块',
+    tia_get_project_index_status:'读取工程索引状态',tia_read_hmi_configuration:'读取 HMI 组态'});
   const labels = { running: '执行中', completed: '成功', failed: '失败', cancelled: '已取消', waiting: '等待后台结果', warning: '有警告', unknown: '结果待确认' };
   const colors = { running: 'badge-amber', waiting: 'badge-amber', failed: 'badge-red', completed: 'badge-green', warning: 'badge-amber', unknown: 'badge-amber' };
   let tasks = [], pending = false, previous = '', etag = '', lastContact = 0, error = '', timers = [];
   const active = task => task.status === 'running' || task.status === 'waiting';
+  const search = document.getElementById('journalSearch');
+  const tabs = document.getElementById('journalFilters');
+  const resultCount = document.getElementById('journalCount');
+  const fold = document.getElementById('foldDiscovery');
+  if(fold) fold.addEventListener('change',render);
+  const categories = {all:'全部',running:'执行中',completed:'成功',failed:'失败',attention:'需关注'};
+  const belongs = (t,key) => key==='all' || (key==='running' ? active(t) :
+    key==='attention' ? ['warning','cancelled','unknown','waiting'].includes(t.status) : t.status===key);
+  const matches = (t,q) => !q || [t.action,names[t.action],t.target,t.source,t.message,t.operation_id,labels[t.status]].join(' ').toLowerCase().includes(q);
+  if (tabs) {
+    for (const [key,label] of Object.entries(categories)) {
+      const b=document.createElement('button');
+      b.type='button'; b.dataset.status=key; b.textContent=label;
+      if(key==='attention') b.title='警告、已取消、等待后台结果或结果待确认';
+      b.appendChild(document.createElement('span'));
+      b.onclick=()=>{filter.value=key;render();};
+      tabs.appendChild(b);
+    }
+    search.addEventListener('input',render);
+  }
+  // Keep long fields available in place without widening the table.
+  function expandable(td,short,full) {
+    if (!full || short===full) return;
+    const d=document.createElement('details'), label=document.createElement('summary'), text=document.createElement('div');
+    label.textContent=short; text.textContent=full; d.title=full;
+    d.append(label,text);td.replaceChildren(d);
+  }
   function durationText(start, end) {
     const elapsed = Math.max(0, end - start);
     return elapsed < 1000 ? elapsed + ' ms' : (elapsed / 1000).toFixed(1) + ' 秒';
@@ -16,6 +46,11 @@
     const count = status => tasks.filter(t => t.status === status).length;
     const working = tasks.filter(active).length;
     const stamp = lastContact ? new Date(lastContact).toLocaleTimeString() : '—';
+    if (tabs) {
+      summary.hidden=!!lastContact && !error;
+      summary.textContent=error ? '日志连接中断，保留上次结果。上次更新于 '+stamp : lastContact ? '' : '正在连接执行日志…';
+      return;
+    }
     summary.textContent = (error ? '日志连接中断，保留上次结果 · ' : '') + '执行中 ' + working + ' · 成功 ' + count('completed') +
       ' · 失败 ' + count('failed') + ' · 其他 ' + (tasks.length - working - count('completed') - count('failed')) +
       ' · 更新于 ' + stamp + ' · 显示进行中任务及最近 100 条结果';
@@ -23,23 +58,64 @@
   function render() {
     renderSummary();
     timers = [];
-    const selected = tasks.filter(t => filter.value === 'all' || (filter.value === 'running' ? active(t) :
-      filter.value === 'attention' ? ['warning','cancelled','unknown','waiting'].includes(t.status) : t.status === filter.value));
+    const query=search?.value.trim().toLowerCase();
+    const candidates=tasks.filter(t=>matches(t,query));
+    const selected=candidates.filter(t=>belongs(t,filter.value));
+    if(tabs) {
+      for(const b of tabs.children) {
+        b.setAttribute('aria-pressed',String(b.dataset.status===filter.value));
+        b.lastElementChild.textContent=candidates.filter(t=>belongs(t,b.dataset.status)).length;
+      }
+      resultCount.textContent='显示 '+selected.length+' / '+tasks.length+' 条';
+    }
     selected.sort((a,b) => Number(active(b)) - Number(active(a)) || b.updated.localeCompare(a.updated));
-    const fragment = document.createDocumentFragment();
+    // Fold only successful discovery polls. Never combine edits, warnings or active tasks.
+    const groups=[];
     for (const t of selected) {
+      const last=groups[groups.length-1];
+      if(fold?.checked && last && t.action==='tia_list_open_projects' && t.status==='completed' &&
+        !t.operation_id && !last.task.operation_id &&
+        ['status','action','source','target','message'].every(k=>t[k]===last.task[k])) last.count++;
+      else groups.push({task:t,count:1});
+    }
+    const fragment = document.createDocumentFragment();
+    for (const {task:t,count} of groups) {
       const row = document.createElement('tr');
       const cell = value => { const td = document.createElement('td'); td.textContent = value; row.appendChild(td); return td; };
-      cell(new Date(t.started).toLocaleString());
+      const started=new Date(t.started);
+      const when=cell(started.toLocaleTimeString('zh-CN',{hour12:false}));
+      if(tabs){
+        const date=document.createElement('small');date.textContent=started.toLocaleDateString('zh-CN');
+        when.appendChild(date);
+      }
       const badge = document.createElement('span');
       badge.className = 'badge ' + (colors[t.status] || ''); badge.textContent = labels[t.status] || t.status;
       cell('').appendChild(badge);
-      cell(t.source + ' · ' + (names[t.action] || t.action)).title = t.action;
-      cell(t.target || '—');
+      const op = cell(names[t.action] || t.action || '—');
+      op.title = t.action;
+      if(count>1) {
+        const unfold=document.createElement('button');
+        unfold.type='button';unfold.className='journal-repeat';unfold.textContent='×'+count;
+        unfold.title='已合并 '+count+' 次成功查询，时间与耗时取最新一条。点击展开全部。';
+        unfold.setAttribute('aria-label','展开全部查询');
+        unfold.onclick=()=>{fold.checked=false;render();fold.focus({preventScroll:true});};
+        op.appendChild(unfold);
+      }
+      if(tabs){
+        const source=document.createElement('small');
+        source.textContent=[t.source,names[t.action] && t.action].filter(Boolean).join(' · ');
+        op.appendChild(source);
+      }
+      const target=cell(t.target || '—');
+      if(tabs && t.target) {
+        const short=String(t.target).split(/[\\/]/).filter(Boolean).pop() || t.target;
+        expandable(target,short,String(t.target));
+      }
       const start = Date.parse(t.started);
       const elapsed = cell(durationText(start, active(t) ? lastContact : Date.parse(t.updated)));
       if (active(t)) timers.push({elapsed, start});
       const messageCell = cell(t.message || '—');
+      if(tabs && t.message?.length>46) expandable(messageCell,t.message.slice(0,40)+'…',t.message);
       if (t.operation_id) {
         const link = document.createElement('button'); link.type = 'button'; link.className = 'btn btn-sm';
         link.textContent = '查看操作详情'; link.style.marginLeft = '8px';
@@ -167,6 +243,8 @@
         const cell = document.createElement('td'); cell.appendChild(button('查看', () => openJob(value.id))); row.appendChild(cell); fragment.appendChild(row);
       });
       if(!data.jobs.length) { const row=document.createElement('tr'),cell=text('td','暂无保存的工程变更记录');cell.colSpan=5;row.appendChild(cell);fragment.appendChild(row); }
+      const history=el('cylinderHistory');
+      if (history && !listStamp && data.jobs.some(t=>t.can_check || t.state==='needs_review' || t.state==='outcome_unknown')) history.open=true;
       body.replaceChildren(fragment); listStamp = Date.now();
       const warnings=Array.isArray(data.warnings)?data.warnings:[];
       el('engineeringHistorySummary').textContent = '共 ' + total + ' 条记录 · 包含原任务与后续处理 · 更新于 ' + new Date(listStamp).toLocaleTimeString() + (warnings.length?' · '+warnings.length+' 条记录读取异常：'+warnings.join('；'):'');
@@ -254,6 +332,7 @@
   }
   async function openJob(id, show = true) {
     if(!id) return;
+    if (show && el('cylinderHistory')) el('cylinderHistory').open=true;
     const version=++detailVersion;selected=id;job=null;detailJson='';planChoice='';
     try {localStorage.setItem(selectedKey,id);}catch(_){}
     notice('正在读取操作记录…');el('engineeringTaskBody').replaceChildren();
@@ -306,7 +385,7 @@
   el('engineeringTaskClose').onclick=()=>{selected='';job=null;detailVersion++;el('engineeringTaskDetail').hidden=true;try{localStorage.removeItem(selectedKey);}catch(_){};};
   window.addEventListener('cylinder-job-finished',event=>{refreshHistory(true);if(event.detail?.id)openJob(event.detail.id,false);});
   try { const remembered=JSON.parse(localStorage.getItem(pendingKey));if(remembered && /^[a-zA-Z0-9-]{16,64}$/.test(remembered.request_id || ''))pending=remembered; }catch(_){}
-  if(pending){rememberPending();notice('正在恢复上次处理任务的进度…');pollPending();}
+  if(pending){if(el('cylinderHistory'))el('cylinderHistory').open=true;rememberPending();notice('正在恢复上次处理任务的进度…');pollPending();}
   else {try{const id=localStorage.getItem(selectedKey);if(id)openJob(id,false);}catch(_){} }
   refreshHistory();
   setInterval(async()=>{

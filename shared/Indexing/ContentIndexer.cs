@@ -54,6 +54,10 @@ namespace TiaPortalSourceBridge.Indexing
         {
             XmlDocument doc;
             var c = Identity(xml, out doc);
+            return ParseDocument(c,doc);
+        }
+        internal static IndexContent ParseDocument(IndexContent c, XmlDocument doc)
+        {
             Dictionary<string, XmlElement> ids = null;
             Func<XmlNode, string> value = p => {
                 var literal = p.SelectSingleNode("AttributeList/Value"); if (literal != null) return literal.InnerText;

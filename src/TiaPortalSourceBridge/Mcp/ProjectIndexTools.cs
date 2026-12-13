@@ -95,9 +95,18 @@ namespace TiaPortalSourceBridge.Mcp
             if (_projects != null) return; // The project worker owns freshness, including unknown-outcome writes.
             bool compile = name.StartsWith("tia_compile_", StringComparison.Ordinal);
             if (!compile && !BoolArg(args, "confirm", false)) return;
+            // The local-file operation binds real PLC/group identities and marks its own
+            // targets after checking the batch signature. Saving alone changes no content.
+            if (name == "tia_import_local_files") return;
+            if (name == "tia_save_project")
+            {
+                if (projectIndex!=null && projectIndex.Exists)
+                    ScheduleIndexCheck(projectIndex,Checkpoint.Plc,new string[0]);
+                return;
+            }
             if (name == "tia_write_hmi_configuration" && BoolArg(args, "dry_run", true)) return;
             bool simulationCompile = name == "tia_simulation_download" && !BoolArg(args, "dry_run", true);
-            bool mutates = compile || simulationCompile || name == "tia_save_project" || name.StartsWith("tia_import_", StringComparison.Ordinal) || name.StartsWith("tia_write_", StringComparison.Ordinal)
+            bool mutates = compile || simulationCompile || name.StartsWith("tia_import_", StringComparison.Ordinal) || name.StartsWith("tia_write_", StringComparison.Ordinal)
                 || name == "tia_update_graph" && !BoolArg(args, "dry_run", true) || name == "tia_delete_block" || name == "tia_restore_backup"
                 || name == "tia_organize_block_groups" || name == "tia_apply_hardware_configuration" && !BoolArg(args, "dry_run", true);
             if (!mutates) return;
@@ -108,7 +117,7 @@ namespace TiaPortalSourceBridge.Mcp
                 var index = new ProjectIndexStore(path, PortalVersions.FromProjectPath(path));
                 string[] affected = ExtractMutatedNames(name, args);
                 string suffix = affected != null && affected.Length > 0 ? ":" + string.Join(",", affected.Take(5)) : "";
-                index.MarkDirty(affected, name + suffix);
+                InvalidateScope(index, name, args, affected, name + suffix);
             }
             catch (Exception ex)
             {
@@ -206,8 +215,6 @@ namespace TiaPortalSourceBridge.Mcp
                 if (content != null) content["index_context"] = preparedIndexContext;
             }
             if (projectIndex.Exists && _session != null) try {
-                if (BoolArg(args, "confirm", false) && (name.StartsWith("tia_import_") || name.StartsWith("tia_write_") || name == "tia_delete_block" || name == "tia_organize_block_groups" || name == "tia_restore_backup"))
-                    projectIndex.BuildCatalog(w => new LiveIndexSource(_session).Catalog(true, w), false, true);
                 CaptureIndexRead(name, args, result);
             }
             catch (Exception ex) { captureError = ex.Message; Console.Error.WriteLine("[索引读取积累失败] " + ex.Message); }

@@ -31,16 +31,16 @@ namespace TiaPortalSourceBridge.Web
                 using(var copy=new MemoryStream()) {stream.CopyTo(copy);return copy.ToArray();}
             }
         }
-        private static string Digest(byte[] bytes)
+        internal static string Digest(byte[] bytes)
         {
             using(var hash=SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","");
         }
-        private static string CheckPath(string path)
+        internal static string CheckPath(string path)
         {
             path=Path.GetFullPath(path);
-            if(path.StartsWith(@"\\",StringComparison.Ordinal)) throw new IOException("技能安装目录需要位于本机。");
+            if(path.StartsWith(@"\\",StringComparison.Ordinal)) throw new IOException("客户端配置目录需要位于本机。");
             for(string p=path;p!=null;p=Path.GetDirectoryName(p)) {
-                try {if((File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new IOException("技能目录包含链接，请先核对 "+p);}
+                try {if((File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new IOException("客户端配置路径包含链接，请先核对 "+p);}
                 catch(FileNotFoundException){} catch(DirectoryNotFoundException){}
             }
             return path;
@@ -105,7 +105,8 @@ namespace TiaPortalSourceBridge.Web
     {
         private bool HandleAiSkill(HttpListenerContext context,string path)
         {
-            if(path!="/api/io/ai-skill/status" && path!="/api/io/ai-skill/install")return false;
+            bool register=path=="/api/io/ai-skill/register-mcp";
+            if(!register && path!="/api/io/ai-skill/status" && path!="/api/io/ai-skill/install")return false;
             var req=context.Request;var res=context.Response;res.Headers["Cache-Control"]="no-store";
             bool read=path.EndsWith("/status",StringComparison.Ordinal);
             if(req.HttpMethod!=(read?"GET":"POST")){SendJson(res,405,new{error="请求方法无效。"});return true;}
@@ -118,13 +119,19 @@ namespace TiaPortalSourceBridge.Web
                     }).ToArray();
                     var servers = new Dictionary<string,object>();
                     servers["tia-portal"] = new {command=typeof(WebServer).Assembly.Location,args=new[]{"mcp-client"}};
-                    SendJson(res,200,new {clients=rows,mcp_config=new {mcpServers=servers}});return true;
+                    CodexMcpRegistration mcp;
+                    try {mcp=CodexMcpRegistration.Inspect(get("codex"));}
+                    catch(Exception ex){mcp=new CodexMcpRegistration{state="error",hint=ex.Message};}
+                    SendJson(res,200,new {clients=rows,mcp_config=new {mcpServers=servers},codex_mcp=mcp});return true;
                 }
                 if(req.ContentLength64<0 || req.ContentLength64>4096 || !(req.ContentType??"").StartsWith("application/json",StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("请从看板选择客户端安装技能。");
                 var args=RequestJson().Deserialize<Dictionary<string,object>>(ReadBody(req));
                 if(args==null || args.Count!=2 || !args.ContainsKey("client") || !args.ContainsKey("revision"))throw new ArgumentException("需要客户端和已读取的版本。");
-                SendJson(res,200,AiSkillInstall.Install(get(Text(args,"client")),Text(args,"revision")));
+                if(register) {
+                    if(Text(args,"client")!="codex")throw new ArgumentException("仅支持注册到 Codex。");
+                    SendJson(res,200,CodexMcpRegistration.Register(get("codex"),Text(args,"revision")));
+                } else SendJson(res,200,AiSkillInstall.Install(get(Text(args,"client")),Text(args,"revision")));
             } catch(Exception ex){SendJson(res,409,new{error=ex.Message});}
             return true;
         }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using TiaPortalSourceBridge.Mcp;
@@ -31,8 +31,8 @@ namespace TiaPortalSourceBridge.Openness
                 documents = new HmiDocument[0];
             }
             var preflight = new { passed = checks.Count == 0, issues = checks.ToArray(), warnings = warnings.ToArray(),
-                type_evidence = "exact DataType/HmiDataType pairs exported from this HMI; not a complete supported-type catalog",
-                plc_symbol_scope = "existing exact binding/type pairs; new elementary DB bindings checked against live PLC exports using an explicitly supplied connection_plcs_json map. Integrated connection partner is caller-verified, not inferred or proven by this API; unsupported layouts remain blocked" };
+                type_evidence = "target HMI type pairs or explicitly verified live PLC declarations for supported native mappings",
+                plc_symbol_scope = "existing exact binding/type pairs; new supported DB bindings checked against live PLC exports using an explicitly supplied connection_plcs_json map. Integrated connection partner is caller-verified, not inferred or proven by this API; unsupported layouts remain blocked" };
             if (dryRun || checks.Count > 0)
                 return new Dictionary<string, object> { { "saved", false }, { "dry_run", dryRun }, { "preflight", preflight },
                     { "success_count", 0 }, { "changed_count", 0 }, { "failure_count", checks.Count }, { "skipped_count", documents.Length },
@@ -77,24 +77,30 @@ namespace TiaPortalSourceBridge.Openness
             HmiValidation.CheckTagEvidence(documents, existing, issue, warnings, BindingResolver(connectionPlcsJson, existing, warnings));
             var finalTables = new Dictionary<string, string>(existing, StringComparer.OrdinalIgnoreCase);
             foreach (var d in documents.Where(d => d.kind == "tag_tables")) finalTables[d.name] = d.xml;
-            var names = new HashSet<string>(finalTables.Values.SelectMany(HmiValidation.TagPaths).Select(t => t.Key), StringComparer.OrdinalIgnoreCase);
+            var paths = finalTables.Values.SelectMany(HmiValidation.TagPaths).GroupBy(t => t.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Value, StringComparer.OrdinalIgnoreCase);
             var screens = documents.Where(d => d.kind != "tag_tables").Select(d => d.xml).ToList();
-            var removed = new HashSet<string>(existing.Values.SelectMany(HmiValidation.TagPaths).Select(t => t.Key).Where(n => !names.Contains(n)), StringComparer.OrdinalIgnoreCase);
-            if (removed.Count > 0)
+            // A retained array name may still invalidate an existing screen when its bounds change.
+            bool bindingsChanged = existing.Values.SelectMany(HmiValidation.TagPaths).Any(old =>
+            {
+                System.Xml.XmlNode current;
+                return !paths.TryGetValue(old.Key, out current) || HmiValidation.TypePair(old.Value) != HmiValidation.TypePair(current);
+            });
+            if (bindingsChanged)
                 foreach (var spec in Kinds.Where(k => k[0].Contains("screen")))
                     foreach (var entry in Enumerate(spec, Root(spec), ""))
                         if (!documents.Any(d => d.kind == spec[0] && d.name == Api.GetString(entry.Item2, "Name"))) screens.Add(Export(entry.Item2));
             foreach (string screen in screens) foreach (System.Xml.XmlNode link in HmiValidation.Parse(screen).SelectNodes("//LinkList/Tag"))
             {
                 string name = HmiValidation.Value(link, "Name");
-                if (!names.Contains(name)) issue("screen_binding_unverified", name, "页面引用的变量未在写入后的 HMI 变量表中找到。");
+                if (!HmiValidation.ScreenTagExists(paths, name)) issue("screen_binding_unverified", name, "写入后的 HMI 变量表中无此变量、成员或有效的固定数组下标。");
             }
         }
-        private IEnumerable<object> PlcBlocks(object group)
+        private IEnumerable<object> PlcObjects(object group, string collection)
         {
-            foreach (object block in Api.Items(Api.Get(group, "Blocks", false))) yield return block;
+            foreach (object block in Api.Items(Api.Get(group, collection, false))) yield return block;
             foreach (object child in Api.Items(Api.Get(group, "Groups", false)))
-                foreach (object block in PlcBlocks(child)) yield return block;
+                foreach (object block in PlcObjects(child, collection)) yield return block;
         }
         private Func<System.Xml.XmlNode, string> BindingResolver(string mapJson, Dictionary<string, string> existing, List<string> warnings)
         {
@@ -111,6 +117,8 @@ namespace TiaPortalSourceBridge.Openness
                 warnings.Add("调用方已核对连接伙伴：" + pair.Key + " -> " + contexts[pair.Key].DisplayName + "；本 API 不证明集成连接伙伴或运行时通信。");
             }
             var catalogs = new Dictionary<PlcContext, object[]>();
+            var typeCatalogs = new Dictionary<PlcContext, object[]>();
+            var interfaces = new Dictionary<object, System.Xml.XmlNode>();
             var layouts = new Dictionary<object, HmiPlcBindingValidation.Layout>();
             return tag =>
             {
@@ -119,12 +127,38 @@ namespace TiaPortalSourceBridge.Openness
                     string connection = HmiValidation.Value(tag, "LinkList/Connection/Name"); PlcContext plc;
                     if (!contexts.TryGetValue(connection, out plc)) return "未提供此连接已核对的 PLC 伙伴：" + connection;
                     object[] catalog;
-                    if (!catalogs.TryGetValue(plc, out catalog)) catalogs[plc] = catalog = PlcBlocks(Api.Get(plc.Software, "BlockGroup", true)).Where(b => b.GetType().Name == "GlobalDB").ToArray();
+                    if (!catalogs.TryGetValue(plc, out catalog)) catalogs[plc] = catalog = PlcObjects(Api.Get(plc.Software, "BlockGroup", true), "Blocks").ToArray();
                     int? number = HmiPlcBindingValidation.DbNumber(tag); string symbol = HmiPlcBindingValidation.DbName(tag);
-                    var matches = catalog.Where(b => number.HasValue ? Convert.ToInt32(Api.Get(b, "Number", true)) == number.Value : symbol.StartsWith(Api.GetString(b, "Name") + ".", StringComparison.OrdinalIgnoreCase)).ToArray();
+                    var candidates = catalog.Where(b => b.GetType().Name == "GlobalDB" || (!number.HasValue && b.GetType().Name == "InstanceDB"));
+                    var matches = candidates.Where(b => number.HasValue ? Convert.ToInt32(Api.Get(b, "Number", true)) == number.Value : symbol.StartsWith(Api.GetString(b, "Name") + ".", StringComparison.OrdinalIgnoreCase)).ToArray();
                     if (matches.Length != 1) return "不能唯一定位 PLC 全局 DB；不猜测或使用其他 PLC。";
+                    if (matches[0].GetType().Name == "InstanceDB")
+                    {
+                        Func<object, string, System.Xml.XmlNode> read = (block, path) =>
+                        {
+                            System.Xml.XmlNode declaration;
+                            if (!interfaces.TryGetValue(block, out declaration))
+                                interfaces[block] = declaration = HmiValidation.Parse(Export(block)).SelectSingleNode(path);
+                            return declaration;
+                        };
+                        var db = read(matches[0], "/Document/SW.Blocks.InstanceDB");
+                        var owner = catalog.Where(b => b.GetType().Name == "FB" &&
+                            Api.GetString(b, "Name") == HmiValidation.Value(db, "AttributeList/InstanceOfName")).ToArray();
+                        if (owner.Length != 1) return "无法唯一确定实例 DB 所属 FB。";
+                        string problem = HmiPlcBindingValidation.CheckInstanceString(tag, db, read(owner[0], "/Document/SW.Blocks.FB"));
+                        if (problem == null) warnings.Add("已实读实例 DB 和 FB 的静态字符串：" + symbol);
+                        return problem;
+                    }
                     HmiPlcBindingValidation.Layout layout;
-                    if (!layouts.TryGetValue(matches[0], out layout)) layouts[matches[0]] = layout = HmiPlcBindingValidation.ReadLayout(Export(matches[0]));
+                    if (!layouts.TryGetValue(matches[0], out layout)) layouts[matches[0]] = layout = HmiPlcBindingValidation.ReadLayout(Export(matches[0]), typeName =>
+                    {
+                        object[] types;
+                        if (!typeCatalogs.TryGetValue(plc, out types))
+                            typeCatalogs[plc] = types = PlcObjects(Api.Get(plc.Software, "TypeGroup", true), "Types").ToArray();
+                        var found = types.Where(t => Api.GetString(t, "Name") == typeName).ToArray();
+                        if (found.Length != 1) throw new InvalidOperationException("目标 PLC 没有唯一可核验的 UDT：" + typeName);
+                        return Export(found[0]);
+                    });
                     string error = HmiPlcBindingValidation.Check(tag, layout);
                     if (error == null) warnings.Add("已核验新增绑定：" + HmiValidation.Value(tag, "AttributeList/Name") + " -> " + plc.DisplayName + " / " + layout.Name + " (" + HmiValidation.Binding(tag) + ")");
                     return error;

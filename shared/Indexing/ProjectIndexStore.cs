@@ -120,36 +120,58 @@ namespace TiaPortalSourceBridge.Indexing
             try
             {
                 var dirty = IndexJson.Serializer().Deserialize<IndexDirty>(raw);
-                if (dirty != null && dirty.names != null && (dirty.all || dirty.names.Count > 0)) return dirty;
+                if (dirty != null && dirty.names != null && dirty.ids != null && dirty.publish_ids != null &&
+                    (dirty.all || dirty.names.Count > 0 || dirty.ids.Count > 0) && dirty.ids.All(id => id != null && HashHexRegex.IsMatch(id))) return dirty;
             }
             catch (ArgumentException) { }
             catch (InvalidOperationException) { }
             return new IndexDirty { all = true, reason = "invalid_dirty_marker" };
         }
-        private static bool Affected(IndexDirty dirty, IndexEntry e) { return dirty.all || dirty.names.Any(n => string.Equals(n, e.name, StringComparison.OrdinalIgnoreCase)); }
         internal void MarkDirty(string[] names, string reason)
         {
             if (!Exists) return;
             using (Lock())
             {
                 var d = Dirty(); d.all |= names == null || names.Length == 0;
+                d.publish_ids.Clear();
                 d.names = d.names.Concat(names ?? new string[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); d.reason = reason; d.revision = Guid.NewGuid().ToString("N");
                 Atomic(DirtyFile, IndexJson.Serializer().Serialize(d));
             }
         }
+        internal string MarkDirtyIds(string[] ids, string reason)
+        {
+            if (!Exists || ids == null || ids.Length == 0) return "";
+            if (ids.Any(id => id == null || !HashHexRegex.IsMatch(id))) throw new ArgumentException("无效的索引对象 ID。");
+            using (Lock())
+            {
+                var d = Dirty();
+                d.publish_ids = ids.Distinct().ToList();
+                d.ids = d.ids.Concat(d.publish_ids).Distinct().ToList();
+                d.reason = reason;
+                d.revision = Guid.NewGuid().ToString("N");
+                Atomic(DirtyFile,IndexJson.Serializer().Serialize(d));
+                return d.revision;
+            }
+        }
+        private static void Invalidate(IndexEntry e)
+        {
+            if (e.state == "catalog_only") return;
+            e.state = "stale"; e.freshness = "marked_dirty";
+        }
         private void ConsumeDirty()
         {
             if (!File.Exists(DirtyFile)) return;
-            var d = Dirty();
-            foreach (var e in Load().objects.Where(e => Affected(d, e))) if (e.state == "ready" || e.state == "error") e.state = "stale";
+            var d = Snapshot();
+            foreach (var e in Load().objects.Where(d.Affected)) Invalidate(e);
             Save(); if (File.Exists(DirtyFile)) File.Delete(DirtyFile);
         }
         // Scanning TIA and exporting content never hold the filesystem writer lock.
-        internal object BuildCatalog(Func<List<string>, List<IndexEntry>> scan, bool forceAllStale = false, bool reconcileOnly = false, bool includeHardware = true, string rebuildKind = "")
+        internal object BuildCatalog(Func<List<string>, List<IndexEntry>> scan, bool forceAllStale = false, bool reconcileOnly = false, bool includeHardware = true, string rebuildKind = "", Func<IndexEntry,bool> replaceScope = null)
         {
             long beforeScan = Exists ? File.GetLastWriteTimeUtc(CatalogFile).Ticks : 0;
             string dirtyBeforeScan = DirtyRevision();
             var warnings = new List<string>(); var rows = scan(warnings);
+            if (replaceScope != null) rows = rows.Where(replaceScope).ToList();
             if (rows.Count > 50000 || rows.Select(e => e.id).Distinct().Count() != rows.Count) throw new InvalidOperationException("工程目录过大或对象身份重复。");
             using (Lock())
             {
@@ -157,14 +179,26 @@ namespace TiaPortalSourceBridge.Indexing
                     throw new InvalidOperationException("目录扫描期间索引发生变化，请重试目录核对。");
                 var old = new Dictionary<string, IndexEntry>();
                 if (Exists) try { old = Load().objects.ToDictionary(e => e.id); }
-                catch (Exception ex) { warnings.Add("Previous index rebuilt: " + ex.Message); catalog = null; }
+                catch (Exception ex) {
+                    if (replaceScope != null) throw;
+                    warnings.Add("Previous index rebuilt: " + ex.Message); catalog = null;
+                }
                 bool legacyPath = catalog != null && string.IsNullOrEmpty(catalog.project_path_hash);
-                var dirty = Dirty();
+                var dirty = Snapshot();
                 // A failed/omitted subsystem scan is not evidence that its objects were deleted.
                 var scannedIds = new HashSet<string>(rows.Select(e => e.id));
+                var carried = new List<IndexEntry>();
                 foreach (var prior in old.Values)
-                    if ((!includeHardware && prior.kind == "hardware" || warnings.Any(w => w.StartsWith("Hardware catalog:") && prior.kind == "hardware"
-                        || w.StartsWith("HMI catalog " + prior.owner + ":") && prior.kind.StartsWith("hmi."))) && scannedIds.Add(prior.id)) rows.Add(prior);
+                {
+                    if (scannedIds.Contains(prior.id)) continue;
+                    bool failed = warnings.Any(w => w.StartsWith("Hardware catalog:") && prior.kind == "hardware"
+                        || w.StartsWith("HMI catalog " + prior.owner + ":") && prior.kind.StartsWith("hmi."));
+                    if (!failed && (includeHardware || prior.kind != "hardware") && (replaceScope == null || replaceScope(prior))) continue;
+                    var copy = prior.WithQueryState(prior.state);
+                    if (legacyPath || dirty.Affected(copy)) Invalidate(copy);
+                    else if (failed && copy.state=="ready") { copy.state="unverified"; copy.freshness="catalog_scan_failed"; }
+                    carried.Add(copy);
+                }
                 foreach (var row in rows)
                 {
                     IndexEntry prior; if (!old.TryGetValue(row.id, out prior)) continue;
@@ -173,10 +207,14 @@ namespace TiaPortalSourceBridge.Indexing
                     bool metadata = row.language == prior.language && row.number == prior.number && row.object_namespace == prior.object_namespace;
                     bool inScope = row.kind.StartsWith(rebuildKind, StringComparison.OrdinalIgnoreCase);
                     bool forced = forceAllStale && inScope;
-                    bool dirtyObject = Affected(dirty, row);
-                    bool reuse = !legacyPath && !forced && !dirtyObject && metadata && (stamped || (reconcileOnly || !inScope) && string.IsNullOrEmpty(row.source_stamp) && string.IsNullOrEmpty(prior.source_stamp));
+                    bool dirtyObject = dirty.Affected(row);
+                    bool reuse = !legacyPath && !forced && !dirtyObject && metadata && (stamped ||
+                        !inScope && string.IsNullOrEmpty(row.source_stamp) && string.IsNullOrEmpty(prior.source_stamp));
                     row.state = prior.content_hash.Length == 0 ? "catalog_only" : reuse ? prior.state : "stale";
-                    row.freshness = stamped && reuse ? "source_stamp_matched" : "unverified_snapshot";
+                    row.freshness = reuse ? (stamped && prior.state=="ready" ? "source_stamp_matched" : prior.freshness) : "not_read";
+                    if (row.state == "stale" && reconcileOnly && !legacyPath && !forced && !dirtyObject && metadata &&
+                        string.IsNullOrEmpty(row.source_stamp) && (prior.state == "ready" || prior.state == "unverified"))
+                    { row.state = "unverified"; row.freshness = "unverified_snapshot"; }
                     if (row.state == "stale" && !reuse)
                     {
                         if (legacyPath) row.freshness = "unbound_legacy_catalog";
@@ -187,6 +225,10 @@ namespace TiaPortalSourceBridge.Indexing
                             ? "no_comparable_stamp" : "stamp_changed";
                     }
                 }
+                rows.AddRange(carried);
+                if (rows.Count > 50000) throw new InvalidOperationException("合并后的索引目录超过 50000 个对象。");
+                if (replaceScope != null && catalog != null)
+                    warnings = warnings.Concat(catalog.warnings).Distinct().ToList();
                 catalog = new IndexCatalog { project_file = projectFile, project_path_hash = projectPathHash, portal_version = version, built_utc = DateTime.UtcNow.ToString("o"), objects = rows, warnings = warnings,
                     added = rows.Count(e => !old.ContainsKey(e.id)), removed = old.Keys.Except(rows.Select(e => e.id)).Count(), retained = rows.Count(e => old.ContainsKey(e.id)) };
                 Save(); if (File.Exists(DirtyFile)) File.Delete(DirtyFile);
@@ -310,11 +352,17 @@ namespace TiaPortalSourceBridge.Indexing
         private sealed class QueryState
         {
             internal readonly bool All;
-            internal readonly HashSet<string> Names;
+            internal readonly HashSet<string> Names, Ids;
+            internal readonly string Reason;
             internal readonly Dictionary<string, string> States = new Dictionary<string, string>();
             internal readonly Dictionary<string, bool> Files = new Dictionary<string, bool>();
             internal QueryState(IndexDirty dirty)
-            { All = dirty.all; Names = new HashSet<string>(dirty.names, StringComparer.OrdinalIgnoreCase); }
+            {
+                All = dirty.all; Names = new HashSet<string>(dirty.names, StringComparer.OrdinalIgnoreCase);
+                Ids = new HashSet<string>(dirty.ids); Reason = dirty.reason ?? "";
+            }
+            internal bool Affected(IndexEntry entry) { return All || Ids.Contains(entry.id) || Names.Contains(entry.name); }
+            internal bool IsDirty { get { return All || Names.Count != 0 || Ids.Count != 0; } }
         }
         private QueryState Snapshot() { return new QueryState(Dirty()); }
         internal IndexEntry[] DashboardSearch(string query, string kindFilter)
@@ -326,17 +374,49 @@ namespace TiaPortalSourceBridge.Indexing
                  (e.group ?? "").IndexOf(query,StringComparison.OrdinalIgnoreCase) >= 0 || (e.owner ?? "").IndexOf(query,StringComparison.OrdinalIgnoreCase) >= 0))
                 .Take(150).Select(e => e.WithQueryState(State(e,snapshot))).ToArray();
         }
+        private sealed class LayerCounts
+        {
+            public string layer { get; set; }
+            public int total, ready, stale, unverified, errors, catalog_only;
+            public int pending { get { return total - ready; } }
+            internal void Add(string state)
+            {
+                total++;
+                switch (state)
+                {
+                    case "ready": ready++; break;
+                    case "unverified": unverified++; break;
+                    case "catalog_only": catalog_only++; break;
+                    case "error": errors++; break;
+                    default: stale++; break;
+                }
+            }
+        }
+        private LayerCounts[] CountLayers(IndexCatalog c,QueryState snapshot,out LayerCounts totals)
+        {
+            totals = new LayerCounts();
+            var layers = new Dictionary<string,LayerCounts>();
+            foreach (var e in c.objects)
+            {
+                int dot = e.kind.IndexOf('.');
+                string key = dot < 0 ? e.kind : e.kind.Substring(0,dot);
+                LayerCounts layer;
+                if (!layers.TryGetValue(key,out layer)) layers.Add(key,layer = new LayerCounts {layer=key});
+                string state = State(e,snapshot);
+                layer.Add(state); totals.Add(state);
+            }
+            return layers.Values.ToArray();
+        }
         internal object DashboardSummary()
         {
             var c = Load();
             var snapshot = Snapshot();
-            var layers = c.objects.GroupBy(e => e.kind.Split('.')[0]).Select(group => {
-                var states = group.Select(e => State(e, snapshot)).ToArray();
-                return new { layer = group.Key, total = states.Length, ready = states.Count(s => s == "ready"),
-                    stale = states.Count(s => s == "stale"), errors = states.Count(s => s == "error") };
-            }).ToArray();
+            LayerCounts counts;
+            var layers = CountLayers(c,snapshot,out counts);
             return new { has_index = true, project_file = c.project_file, portal_version = c.portal_version,
                 built_utc = c.built_utc, total_objects = c.objects.Count, layers,
+                counts.total, counts.ready, counts.unverified, counts.stale, counts.catalog_only, counts.pending, counts.errors,
+                dirty = snapshot.IsDirty, dirty_reason = snapshot.Reason,
                 blocks_count = c.objects.Count(e => e.kind == "plc.block"), types_count = c.objects.Count(e => e.kind == "plc.type"),
                 tags_count = c.objects.Count(e => e.kind == "plc.tags"), hmi_count = c.objects.Count(e => e.kind == "hmi.screens"), warnings = c.warnings };
         }
@@ -344,16 +424,16 @@ namespace TiaPortalSourceBridge.Indexing
         internal object Status() { return Status(Snapshot()); }
         private object Status(QueryState snapshot)
         {
-            var c = Load(); int ready = 0, errors = 0;
-            foreach (var e in c.objects)
-            { if (State(e, snapshot) == "ready") ready++; if (e.state == "error") errors++; }
+            var c = Load();
+            LayerCounts counts;
+            var layers = CountLayers(c,snapshot,out counts);
             return new { schema = c.schema, project_file = c.project_file, portal_version = c.portal_version, catalog_built_utc = c.built_utc,
                 path_binding = string.IsNullOrEmpty(c.project_path_hash) ? "legacy_unverified" : "matched",
-                total = c.objects.Count, ready = ready, catalog_changes = new { added = c.added, removed = c.removed, retained = c.retained },
-                layers = c.objects.GroupBy(e => e.kind.StartsWith("plc.") ? "plc" : e.kind.StartsWith("hmi.") ? "hmi" : "hardware").Select(g => new { layer = g.Key, total = g.Count(), ready = g.Count(e => State(e, snapshot) == "ready"), errors = g.Count(e => e.state == "error") }).ToArray(),
-                pending = c.objects.Count - ready, errors = errors,
+                counts.total, counts.ready, counts.unverified, counts.stale, counts.catalog_only, counts.pending, counts.errors,
+                dirty = snapshot.IsDirty, dirty_reason = snapshot.Reason,
+                catalog_changes = new { added = c.added, removed = c.removed, retained = c.retained }, layers,
                 coverage = new { complete = false, excluded = new[] { "hmi.integrated_connections", "non_exportable_hmi_controls", "unified_hmi" }, empty_result = "not_found_in_indexed_scope", absence_proven = false,
-                    states = new { catalog_only = "尚未索引内容", error = "读取或解析失败，详见对象 error", unsupported = "接口不支持或本索引未覆盖", not_found = "仅在当前索引范围未找到，不证明对象不存在" },
+                    states = new { catalog_only = "尚未索引内容", unverified = "无法核实快照是否仍有效，需要实时读取", stale = "内容已失效，需要刷新", error = "读取或解析失败，详见对象 error", unsupported = "接口不支持或本索引未覆盖", not_found = "仅在当前索引范围未找到，不证明对象不存在" },
                     note = "HMI 连接结果不包含集成连接；空列表不代表无连接。" },
                 warnings = c.warnings.ToArray(), freshness = "snapshot coverage is not live freshness; catalog reconciliation alone does not verify content; manual TIA edits require refresh",
                 recommended_tools = version == "V21" ? new[] { "tia_get_task_context", "tia_get_project_tree", "tia_find_references", "tia_query_cross_references" } : new[] { "tia_get_task_context", "tia_get_project_tree", "tia_find_references" } };
@@ -363,7 +443,8 @@ namespace TiaPortalSourceBridge.Indexing
             string state;
             if (snapshot.States.TryGetValue(e.id, out state)) return state;
             state = e.state;
-            if (snapshot.All || snapshot.Names.Contains(e.name)) state = "stale";
+            if (snapshot.Affected(e)) state = "stale";
+            else if (state == "ready" && e.freshness == "unverified_snapshot") state = "unverified";
             else if (state == "ready")
             {
                 bool exists;

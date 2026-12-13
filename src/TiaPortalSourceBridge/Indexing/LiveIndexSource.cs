@@ -15,18 +15,28 @@ namespace TiaPortalSourceBridge.Indexing
         private ReflectionApi Api { get { return session.Api; } }
         internal LiveIndexSource(OpennessSession session) { this.session = session; }
         internal List<IndexEntry> Catalog(bool hardware, List<string> warnings)
+        { return CatalogPart(true,true,hardware,warnings,()=>{}); }
+        internal List<IndexEntry> CatalogPart(bool scanPlc, bool scanHmi, bool hardware, List<string> warnings, Action checkpoint)
         {
             var rows = new List<IndexEntry>();
             warnings.Add(HmiOperations.ConnectionCoverageNote);
-            foreach (string name in session.GetPlcDisplayNames())
+            if (scanPlc) foreach (string name in session.GetPlcDisplayNames())
             {
-                var plc = session.SelectPlc(name); var ops = new BlockOperations(session, plc);
-                foreach (var b in ops.GetCachedBlocks(true)) rows.Add(IndexEntry.Create("plc.block", name, b.GroupPath, b.Name, b.Language, Convert.ToString(b.Number), sourceStamp: SourceStamp(Api, b.Item, true)));
-                foreach (var b in ops.GetCachedTypes(true)) rows.Add(IndexEntry.Create("plc.type", name, b.GroupPath, b.Name, "UDT", sourceStamp: SourceStamp(Api, b.Item, false)));
+                checkpoint();
+                var plc = session.SelectPlc(name); var ops = new BlockOperations(session, plc){CheckForeground=checkpoint};
+                foreach (var b in ops.GetCachedBlocks(true)) {
+                    checkpoint();
+                    rows.Add(IndexEntry.Create("plc.block", name, b.GroupPath, b.Name, b.Language, Convert.ToString(b.Number), sourceStamp: SourceStamp(Api, b.Item, true)));
+                }
+                foreach (var b in ops.GetCachedTypes(true)) {
+                    checkpoint();
+                    rows.Add(IndexEntry.Create("plc.type", name, b.GroupPath, b.Name, "UDT", sourceStamp: SourceStamp(Api, b.Item, false)));
+                }
                 CatalogTags(Api.Get(plc.Software, "TagTableGroup", false), "", name, rows);
             }
-            foreach (var hmi in session.GetHmis())
+            if (scanHmi) foreach (var hmi in session.GetHmis())
             {
+                checkpoint();
                 try
                 {
                     var read = new HmiOperations(session, hmi).Read("all", "", "", false, false);
@@ -38,6 +48,7 @@ namespace TiaPortalSourceBridge.Indexing
                 }
                 catch (Exception ex) { warnings.Add("HMI catalog " + hmi.DisplayName + ": " + ex.Message); }
             }
+            checkpoint();
             if (hardware) try
             {
                 var read = IndexJson.Map(new HardwareOperations(session).Read("", false));
@@ -45,6 +56,7 @@ namespace TiaPortalSourceBridge.Indexing
                     rows.Add(IndexEntry.Create("hardware", "hardware", IndexJson.Text(row, "path"), IndexJson.Text(row, "name"), IndexJson.Text(row, "type")));
             }
             catch (Exception ex) { warnings.Add("Hardware catalog: " + ex.Message); }
+            checkpoint();
             return rows;
         }
         private void CatalogTags(object group, string path, string owner, List<IndexEntry> rows)

@@ -90,40 +90,18 @@ namespace TiaPortalSourceBridge.Mcp
             {
                 using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", onlineOnly ? OnlinePipeName : PipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
                 {
-                    pipe.Connect(8000);
-                    using (StreamReader reader = new StreamReader(pipe, new UTF8Encoding(false), false, 65536, true))
-                    using (StreamWriter writer = new StreamWriter(pipe, new UTF8Encoding(false), 65536, true))
-                    {
-                        writer.AutoFlush = true;
-                        Thread relay = new Thread(delegate()
-                        {
-                            try
-                            {
-                                string response;
-                                while ((response = reader.ReadLine()) != null)
-                                {
-                                    Console.Out.WriteLine(response);
-                                    Console.Out.Flush();
-                                }
-                            }
-                            catch (IOException) { }
-                            catch (ObjectDisposedException) { }
-                        });
-                        relay.IsBackground = true;
-                        relay.Start();
-                        string line;
-                        while ((line = Console.ReadLine()) != null)
-                        {
-                            writer.WriteLine(line);
-                        }
-                        relay.Join(500);
+                    try { pipe.Connect(8000); }
+                    catch (TimeoutException) {
+                        Console.Error.WriteLine("连接 MCP 服务超时，请先启动看板或 StartMcp.bat。");
+                        return 1;
                     }
+                    PipeClientRelay.Run(pipe, Console.In, Console.Out);
                 }
                 return 0;
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine("连接服务窗口失败，请先双击 StartMcp.bat：" + ex.Message);
+                Console.Error.WriteLine("MCP 通信失败：" + ex.Message);
                 return 1;
             }
         }

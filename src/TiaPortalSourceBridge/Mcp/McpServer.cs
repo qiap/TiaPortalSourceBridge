@@ -54,7 +54,7 @@ namespace TiaPortalSourceBridge.Mcp
             var errorWriter = new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true };
             Console.SetError(errorWriter);
             Console.SetOut(errorWriter);
-            try { return Run(Console.In, _protocolOutput); }
+            try { return _projects==null ? RunProjectInput(Console.In,_protocolOutput) : Run(Console.In, _protocolOutput); }
             finally { Dispose(); }
         }
 
@@ -614,6 +614,8 @@ namespace TiaPortalSourceBridge.Mcp
                     string backup = ops.Import(xml, StringArg(args, "group_path"), backupRoot, BoolArg(args, "create_group_if_missing", true), out imported, skipBackup);
                     return CompileAfterImport(session, plc, imported, backup, "GRAPH 完整流程已写入，尚未保存。", mode);
                 }
+                if (name == "tia_import_local_files")
+                    return ImportLocalFiles(args, ops, backupRoot, () => session.CompilePlc(plc));
                 if (name == "tia_import_block")
                 {
                     RequireConfirmation(args, "单块导入会修改离线项目");
@@ -871,6 +873,7 @@ namespace TiaPortalSourceBridge.Mcp
 
         private void ResetSessionOnly()
         {
+            ResetMaintenance();
             if (_session != null)
             {
                 try { _session.Dispose(); }
@@ -1049,6 +1052,7 @@ namespace TiaPortalSourceBridge.Mcp
                     ObjectSchema(new[] { "block_names" }, Property("project_path", project), Property("plc_name", plc),
                     Property("block_names", Dict("type", "array", "minItems", 1, "maxItems", 50, "items", Dict("type", "string"), "description", "要读取的程序块或 UDT 名称数组")),
                     Property("group_path", StringProperty("可选公共组路径，留空时自动从缓存定位各块所在组"))), true, false, true),
+                LocalFilesDefinition(),
                 Tool("tia_import_block", "仅导入一个 XML 程序块，自动备份已有块，支持自动创建缺失的目标组，按 compile_mode 编译并返回诊断。不保存、不下载。",
                     ObjectSchema(new[] { "xml", "confirm" }, Property("project_path", project), Property("plc_name", plc),
                     Property("group_path", StringProperty("目标组路径，用 / 分隔。若原块已在某组中且留空，将自动沿用原组路径。")),

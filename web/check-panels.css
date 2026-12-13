@@ -1,0 +1,120 @@
+/* Program checks and read-only monitoring. */
+:is(#tab-monitor,#tab-audit) .card {min-width:0}
+:is(#tab-monitor,#tab-audit) .card-header {gap:10px;margin-bottom:12px}
+:is(#tab-monitor,#tab-audit) .card-header h3 {margin:0}
+:is(#tab-monitor,#tab-audit) .card p {font-size:13px;line-height:1.65;margin:7px 0;overflow-wrap:anywhere}
+:is(#tab-monitor,#tab-audit) .card-header .badge {font-size:12px}
+:is(#tab-monitor,#tab-audit) :is(summary,label) {font-size:13px;color:var(--ink)}
+:is(#tab-monitor,#tab-audit) summary:hover {color:var(--primary)}
+:is(#tab-monitor,#tab-audit) .card :is(input,select,textarea):not([type=checkbox]) {min-width:0;max-width:100%;font-size:13px}
+:is(#tab-monitor,#tab-audit) .card :is(input,select,textarea):disabled {background:var(--wash);color:var(--text-muted)}
+:is(#tab-monitor,#tab-audit) .card :is(input,select):not([type=range]) {min-height:35px;padding:6px 9px}
+:is(#tab-monitor,#tab-audit) .card form {min-width:0}
+:is(#tab-monitor,#tab-audit) .form-table-wrap table {min-width:0}
+:is(#tab-monitor,#tab-audit) .audit-actions {align-items:center;gap:8px;margin:10px 0}
+#tab-audit #auditTarget,#auditReport #auditReportTarget,.monitor-target-line {color:var(--text-muted);font-size:13px;overflow-wrap:anywhere}
+#tab-audit #auditTarget,#monitorTarget{font-family:var(--font-mono)}
+#tab-audit .quality-controls {margin-block:16px 10px}
+#tab-audit .quality-controls #auditExport {margin-left:auto}
+#tab-audit #auditStatus,#tab-monitor #monitorStatus:not(:empty) {padding:9px 12px;border-radius:7px;background:var(--wash);color:var(--ink);margin:14px 0 0;overflow-wrap:anywhere;font-size:13px}
+#tab-audit #auditGuide,#tab-audit #auditReport {margin-top:var(--space)}
+#tab-audit .check-types {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:13px;margin:14px 0}
+.check-types>div {background:var(--wash);border:1px solid var(--card-border);border-radius:9px;padding:14px;min-width:0}
+.check-types>div>span {display:grid;place-items:center;width:34px;height:32px;margin-bottom:12px;background:var(--primary-light);color:var(--primary);border-radius:7px;font:600 15px var(--font-mono)}
+#tab-audit .check-types p {font-size:12px;color:var(--text-muted);margin-bottom:0}
+#tab-audit #auditReport h3 {display:inline-block;margin:0 12px 0 0;line-height:26px}
+#tab-audit #auditReport #auditSource {display:inline;color:var(--text-muted)}
+#tab-audit #auditReport #auditStale {margin-top:0;color:var(--warning);background:var(--warn-bg)}
+.quality-counts {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0}
+.quality-counts button {background:var(--wash);border:1px solid var(--card-border);color:var(--ink);text-align:left;border-radius:9px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px}
+.quality-counts button strong {font-size:21px;font-weight:600;line-height:1.3}
+.quality-counts [data-level=warning] strong{color:var(--warning)}
+.quality-counts [data-level=info] strong{color:var(--primary)}
+.quality-counts button:hover,.quality-counts [aria-pressed=true],.quality-counts [aria-expanded=true] {border-color:var(--primary);background:var(--primary-light)}
+#tab-audit .audit-summary-alt {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#auditScopeDetail {border:1px solid var(--card-border);border-radius:7px;padding:9px 12px;margin:10px 0}
+#auditCoverage {display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px 12px;background:var(--wash);font-size:12px;padding:12px;border-radius:6px}
+#auditLimits summary {font-size:13px}
+#auditReport .audit-view-switch {margin:14px 0 0;border-bottom:1px solid var(--card-border);gap:4px}
+#auditReport .audit-view-switch button.btn {font-size:14px;background:transparent;border-radius:0;border:none;border-bottom:2px solid transparent}
+#auditReport .audit-view-switch button.btn[aria-pressed=true] {font-weight:600;color:var(--primary);border-color:var(--primary)}
+#auditFindingsPanel .audit-filters {display:grid;grid-template-columns:minmax(170px,1fr) 130px 165px auto;gap:10px}
+#auditFindingsPanel .audit-filters .search-input {min-width:0;width:100%}
+#auditFindings {max-height:55vh;overflow:auto;scrollbar-gutter:stable}
+#auditFindings .audit-finding {padding:14px 16px;border:1px solid var(--card-border);border-left:3px solid var(--primary);border-radius:8px;margin-bottom:10px}
+#auditFindings .audit-finding[data-severity=warning] {border-left-color:var(--warning)}
+#auditFindings h4 {margin:0;font-size:15px;overflow-wrap:anywhere}
+#auditFindings h4 .badge {flex-shrink:0}
+#auditFindings .audit-location {display:flex;align-items:center;gap:8px;justify-content:space-between;background:var(--wash);font:13px/1.6 var(--font-mono);color:var(--ink);overflow-wrap:anywhere;padding:5px 8px;border-radius:6px;margin-top:9px}
+.audit-location button {flex:none}
+#auditFindings .audit-finding summary {color:var(--primary);padding:4px 0 0}
+#auditFindings .audit-evidence {border:1px solid var(--card-border);border-radius:6px}
+#auditFindings .audit-evidence table {min-width:670px}
+#auditFindings .audit-evidence td {max-width:420px}
+#auditFindingsPanel .quality-pager {justify-content:flex-end}
+#auditFindingsPanel #auditFilterSummary {margin:0 auto 0 0}
+#tab-audit #auditGraphPanel .audit-filters>* {min-width:min(190px,100%)}
+#tab-monitor.active {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space)}
+.monitor-target-line {display:flex;align-items:center;gap:10px;min-width:0}
+.monitor-target-line .badge {flex:none}
+.monitor-config {display:grid;grid-template-columns:minmax(290px,30%) minmax(0,1fr);gap:var(--space)}
+.monitor-form {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 10px;align-items:end}
+.monitor-form label {grid-column:span 2;color:var(--text-muted)}
+.monitor-form label:nth-child(n+4){grid-column:span 1}
+#monitorConnection .monitor-form :is(input,select){display:block;width:100%!important;margin-top:4px}
+.monitor-buttons {display:flex;gap:8px;flex-wrap:wrap;align-items:center;max-width:100%}
+#monitorConnection .monitor-buttons {margin:16px 0 10px}
+#monitorConnection .monitor-buttons button {flex:1}
+#monitorConnection p {margin:8px 0 0;font-size:12px}
+#monitorSetup fieldset>input {width:100%;background:var(--wash)}
+#monitorSetup .form-table-wrap {margin:12px 0 8px;max-height:40vh;overflow:auto}
+#monitorSetup .form-table-wrap table {width:100%;margin-bottom:8px}
+#monitorSetup .form-table-wrap :is(td,th) {padding:7px 8px}
+#monitorSetup th {background:var(--wash);font-weight:500;color:var(--text-muted);position:sticky;top:0;z-index:1}
+#monitorSetup .form-table-wrap :is(th,td):nth-child(3) {width:104px}
+#monitorSetup .form-table-wrap :is(th,td):last-child {width:76px}
+#monitorSetup .form-table-wrap :is(td:nth-child(1),td:nth-child(2)) label {font-size:0}
+#monitorSetup .form-table-wrap td:nth-child(3) label {font-size:0}
+#monitorSetup .form-table-wrap label :is(input,select){min-width:82px}
+#monitorSetup fieldset>button {margin-right:7px;margin-bottom:5px}
+#monitorSetup details {margin:8px 0 0;padding-top:10px}
+#monitorSetup p:empty,#monitorStatus:empty,#monitorReadCount:empty{display:none}
+#tab-monitor #monitorStatus:not(:empty){margin:0;border-left:3px solid var(--primary);background:var(--card-bg)}
+#tab-monitor #monitorValueSearch {width:180px}
+#monitorReading .monitor-empty {text-align:center;font-size:13px;color:var(--text-muted);margin:0;padding:24px 12px;border-radius:8px;background:var(--wash)}
+#monitorReading details {margin-top:12px;border-top:1px solid var(--card-border);padding-top:10px}
+#monitorReading #monitorValues {max-height:42vh}
+#monitorValues table {min-width:580px}
+#monitorValues :is(th,td) {padding:10px 12px;overflow-wrap:anywhere;max-width:330px}
+#monitorValues td:first-child,#monitorValues td:nth-child(2){font-family:var(--font-mono)}
+#monitorValues td:nth-child(2){font-weight:600}
+#monitorValues th {position:sticky;top:0}
+#monitorReadCount {color:var(--text-muted)}
+#monitorTrend .trace-toolbar {padding:10px 12px;background:var(--wash);font-size:13px;border-radius:7px}
+#monitorTrend .trace-toolbar input {flex:1;min-width:90px;accent-color:var(--primary)}
+#monitorTrend .trace-readout,#monitorTrend #monitorTraceStatus {color:var(--text-muted);font-size:12px}
+#monitorTrend #monitorWaveforms {overflow-x:auto}
+#monitorTrend #monitorWaveforms>svg {min-width:650px;display:block;border-radius:7px}
+#monitorTrend #monitorWaveforms>p {font-family:var(--font-mono);margin-top:12px}
+@media(max-width:1270px){
+  #tab-audit .check-types{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .monitor-config{grid-template-columns:minmax(290px,34%) minmax(0,1fr)}
+}
+@media(max-width:900px){
+  .monitor-config{grid-template-columns:minmax(0,1fr)}
+  .quality-counts{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:720px){
+  #tab-audit .check-types{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #tab-audit #auditExport{margin-left:0}
+  #auditFindingsPanel .audit-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #auditFindingsPanel #auditSearch,#auditFindingsPanel #auditResetFilters{grid-column:1/-1}
+  #auditFindings .audit-finding{padding:12px}
+  #tab-audit .quality-counts button{padding:10px}
+  #tab-monitor #monitorValueSearch{flex:1;min-width:120px;width:100px}
+  #tab-monitor .monitor-config{gap:12px}
+  #monitorSetup .form-table-wrap table{min-width:440px}
+  #monitorSetup fieldset>button{margin-bottom:7px}
+  #monitorTrend .trace-toolbar{padding:8px;gap:8px}
+  #monitorConnection .monitor-form{gap:8px}
+}

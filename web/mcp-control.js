@@ -13,6 +13,12 @@
     badge.className='badge '+(host.state==='running'?'badge-green':'badge-amber');
     byId('mcpWindowsUser').textContent='当前 Windows 用户：'+windows.user;
     byId('mcpOpennessGroup').textContent=windows.group+'：'+windows.message;
+    const permissions=byId('mcpPermissions');
+    if(permissions) {
+      const warn=windows.token_member!==true || windows.account_member===false;
+      if(warn && !permissions.hasAttribute('data-warning'))permissions.open=true;
+      permissions.toggleAttribute('data-warning',warn);
+    }
     message.textContent=operationError || (host.state==='unmanaged'?'检测到同一用户的其他配置或旧版 MCP 服务，本看板无法控制该实例。':
       host.paused?'已暂停自动启动；点击“启动 MCP”恢复。':'MCP 客户端通过本机服务接入。');
     start.disabled=busy || host.state!=='stopped';

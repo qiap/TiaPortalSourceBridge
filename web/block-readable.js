@@ -18,10 +18,10 @@
   const declarations=W.section('indexDeclarations','索引声明',$('tab-index'));
   const copyNote=n('p',null,'workspace-note');
   copyNote.setAttribute('role','status');
-  $('indexTableBody').closest('table').after(copyNote);
   declarations.hidden=true;
   let declarationTicket=0;
   async function showDeclarations(entry,start=0){
+    preview.scrollTop=0;
     ++serial;
     busy=false;
     selected=null;
@@ -52,13 +52,218 @@
       if(ticket===declarationTicket&&scope===W.key())declarations.replaceChildren(heading,n('p',error.message));
     }
   }
-  function copyPath(entry){
-    const path=[entry.owner,entry.unit_name,entry.group,entry.object_namespace,entry.name]
-      .filter(value=>value&&value!=='/').map(value=>value.replace(/^\/+|\/+$/g,'')).join('/');
-    return window.BridgeUI.copyText(path).then(()=>{copyNote.textContent='已复制 '+path;},()=>{copyNote.textContent='请手动复制 '+path;});
+  // The endpoint exposes a bounded search, not a project-wide enumeration.
+  const limit=150, lookup=$('indexLookup'), tbody=$('indexTableBody');
+  const results=tbody.closest('.index-results'), searchInput=$('indexSearchInput');
+  const tree=n('section',null,'ix-tree'), preview=n('section',null,'ix-preview');
+  const split=n('div',null,'ix-split'), bar=n('div',null,'ix-browser-bar');
+  const intro=n('div',null,'ix-intro'), meta=n('div',null,'ix-meta');
+  const tally=n('span','','ix-count'), info=n('small','','ix-info');
+  const status=n('p','','ix-status'), heading=n('h3','工程树');
+  const treeMode=button('ixTreeMode','工程树',()=>setMode(false));
+  const tableMode=button('ixTableMode','表格',()=>setMode(true));
+  const expand=button('ixExpand','全部折叠',()=>toggleAll());
+  const switcher=n('div',null,'ix-mode');
+  switcher.setAttribute('role','group');switcher.setAttribute('aria-label','检索视图');
+  switcher.append(treeMode,tableMode);
+  lookup.querySelector('.search-bar').append(switcher);
+  lookup.append(split);
+  split.append(tree,preview);
+  tree.append(bar,info,results,status,copyNote);
+  bar.append(heading,tally,expand);
+  preview.append(intro,meta,panel,declarations);
+  copyNote.className='ix-copy-note';
+  status.setAttribute('role','status');
+  info.setAttribute('role','status');
+  panel.querySelector('h3').hidden=true;
+  const kindName={'plc.block':'程序块','plc.tags':'变量表','plc.type':'数据类型','hmi.screens':'HMI 画面','hardware':'硬件'};
+  const stateName=state=>({ready:'已缓存',unverified:'待核验',stale:'已失效',error:'错误',catalog_only:'仅目录'})[state]||state||'仅目录';
+  let tableView=false, entries=[], activeEntry=null, previousQuery='', copySerial=0;
+  let branches=[], collapsed=new Set();
+  function icon(path){
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    for(const [name,value] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.7','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(name,value);
+    const line=document.createElementNS(svg.namespaceURI,'path');line.setAttribute('d',path);svg.append(line);return svg;
   }
-  function open(entry){declarationTicket++;declarations.hidden=true;if(busy){note.textContent='正在读取当前块，请完成后再选择其它块。';return;}if(entry.owner&&entry.owner!==window.BridgeUI.target().plc_name){panel.hidden=false;body.replaceChildren();note.textContent='此索引对象属于 '+entry.owner+'，请先在顶栏切换到对应 PLC。';selected=null;controls();return;}selected=entry;panel.hidden=false;offset=0;next=null;load(0);panel.scrollIntoView({block:'nearest'});}
-  function search(kind=''){clearTimeout(timer);const ticket=++searchSerial,scope=W.key();timer=setTimeout(async()=>{const tbody=$('indexTableBody');tbody.replaceChildren();const pending=n('tr'),cell=n('td','正在检索工程索引…');cell.colSpan=7;pending.append(cell);tbody.append(pending);try{const response=await fetch('/api/index/search?'+new URLSearchParams({q:$('indexSearchInput').value.trim(),kind}),{cache:'no-store'});const entries=await response.json();if(ticket!==searchSerial||scope!==W.key())return;if(!response.ok||!Array.isArray(entries))throw Error(entries.error||'索引读取失败');tbody.replaceChildren();for(const entry of entries){const row=n('tr');row.append(n('td',entry.kind));const name=n('td');if(entry.kind==='plc.block'||(entry.state==='ready'&&['plc.type','plc.tags'].includes(entry.kind))){const b=button('',entry.name,()=>entry.kind==='plc.block'?open(entry):showDeclarations(entry));b.classList.add('link-button');name.append(b);}else name.textContent=entry.name;row.append(name,n('td',entry.group||''),n('td',entry.language||'—'),n('td',entry.number||'—'),n('td',entry.state||'catalog_only'));const action=n('td');action.append(button('','复制路径',()=>copyPath(entry)));row.append(action);tbody.append(row);}if(!entries.length){const row=n('tr'),td=n('td','未找到匹配的工程资产。');td.colSpan=7;row.append(td);tbody.append(row);}}catch(e){if(ticket!==searchSerial||scope!==W.key())return;const row=n('tr'),td=n('td',e.message);td.colSpan=7;row.append(td);tbody.replaceChildren(row);}},250);}
+  treeMode.prepend(icon('M3 4h6v5H3zM15 10h6v4h-6zM15 17h6v4h-6zM6 9v10h9M6 12h9'));
+  tableMode.prepend(icon('M3 4h18v16H3zM3 9h18M3 14h18M10 9v11'));
+  const searchIcon=icon('M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6');
+  lookup.querySelector('.search-bar').prepend(searchIcon);
+  function pathOf(entry){
+    return [entry.owner,entry.unit_name,entry.group,entry.object_namespace,entry.name]
+      .filter(Boolean).map(value=>String(value).replace(/^\/+|\/+$/g,'')).filter(Boolean).join('/');
+  }
+  function copyPath(entry){
+    const path=pathOf(entry), ticket=++copySerial, scope=W.key();
+    const report=prefix=>{if(ticket===copySerial && scope===W.key())copyNote.textContent=prefix+path;};
+    window.BridgeUI.copyText(path).then(()=>report('已复制 '),()=>report('请手动复制 '));
+  }
+  const keyOf=e=>e.id||JSON.stringify([e.kind,e.owner,e.unit_name,e.group,e.object_namespace,e.name]);
+  function setMode(asTable){
+    tableView=asTable;lookup.classList.toggle('ix-tabular',tableView);
+    treeMode.setAttribute('aria-pressed',String(!tableView));
+    tableMode.setAttribute('aria-pressed',String(tableView));
+    heading.textContent=asTable?'结果列表':'工程树';
+    renderRows();
+  }
+  function showIntro(){
+    intro.hidden=false;meta.hidden=true;meta.replaceChildren();
+    const count=entries.filter(e=>e.state==='ready').length;
+    intro.replaceChildren(icon('M5 3h10l4 4v14H5z M14 3v5h5M10 11l-2 3 2 3 M14 11l2 3-2 3'),
+      n('h3','选择对象查看详情'),
+      n('p','选择程序块可预览源码，已缓存的 UDT 和变量表可查看声明。'));
+    if(entries.length)intro.append(n('span','当前结果中 '+count+' 项已缓存'));
+    intro.append(n('small',$('blockReadMode').value==='live'
+      ? '当前已选择实时读取，下次选择程序块时会从博途获取源码。'
+      : '默认读取本地快照。需要最新代码时，请切换到博途实时读取。'));
+    intro.hidden=tableView;
+  }
+  function clearSelection(){
+    ++serial;++declarationTicket;busy=false;selected=null;activeEntry=null;offset=0;next=null;
+    panel.hidden=true;declarations.hidden=true;declarations.replaceChildren();body.replaceChildren();
+    note.textContent='';controls();showIntro();
+  }
+  function choose(entry){
+    clearSelection();
+    activeEntry=entry;
+    for(const row of tbody.querySelectorAll('[data-object]'))row.classList.toggle('is-current',row.dataset.object===keyOf(entry));
+    intro.hidden=true;meta.hidden=false;preview.scrollTop=0;
+    const header=n('div',null,'ix-object-title'), title=n('h3',entry.name);
+    const flag=n('span',stateName(entry.state),'ix-state');
+    flag.dataset.state=entry.state;
+    header.append(title,flag);
+    const fields=[kindName[entry.kind]||entry.kind,entry.language,entry.number?'编号 '+entry.number:null].filter(Boolean);
+    meta.replaceChildren(header,n('p',fields.join(' · ')),n('p',pathOf(entry),'ix-path'));
+    if(entry.error)meta.append(n('p',entry.error,'evidence-warning'));
+    if(entry.kind==='plc.block'){
+      selected=entry;
+      panel.hidden=false;
+      if(entry.owner&&entry.owner!==window.BridgeUI.target().plc_name){
+        selected=null;note.textContent='此对象属于 '+entry.owner+'，请在控制中心切换到对应 PLC。';controls();
+      }else load(0);
+    } else if(entry.state==='ready' && ['plc.type','plc.tags'].includes(entry.kind)){
+      showDeclarations(entry);
+    }else{
+      meta.append(n('p',entry.kind==='plc.type'||entry.kind==='plc.tags'
+        ?'此对象还没有可用的声明快照。可在索引设置中更新对应范围。'
+        :'当前提供索引信息和路径复制。','ix-index-only'));
+    }
+    if(tableView||innerWidth<=880)preview.scrollIntoView({block:'start'});
+  }
+  function open(entry){choose(entry);}
+  function updateBranches(){
+    for(const b of branches){
+      const closed=collapsed.has(b.key);
+      b.button.setAttribute('aria-expanded',String(!closed));
+      for(const row of b.children)row.hidden=b.row.hidden || closed;
+    }
+    expand.hidden=tableView||!branches.length;
+    expand.textContent=collapsed.size?'全部展开':'全部折叠';
+  }
+  function toggleAll(){
+    collapsed=collapsed.size?new Set():new Set(branches.map(b=>b.key));updateBranches();
+  }
+  function entryRow(entry,depth){
+    const row=n('tr',null,'ix-leaf'), name=n('td'), action=n('td');
+    row.dataset.object=keyOf(entry);row.style.setProperty('--ix-depth',Math.min(depth,5));
+    row.classList.toggle('is-current',!!activeEntry && row.dataset.object===keyOf(activeEntry));
+    const link=button('',entry.name,()=>choose(entry));
+    link.className='ix-link';link.title=pathOf(entry);
+    if(entry.kind!=='plc.block' && !(entry.state==='ready' && ['plc.type','plc.tags'].includes(entry.kind)))
+      link.setAttribute('aria-label','查看索引信息 '+entry.name);
+    const type=entry.kind==='plc.block'?(entry.language||'块'):
+      entry.kind==='plc.type'?'UDT':entry.kind==='plc.tags'?'TAG':entry.kind?.startsWith('hmi.')?'HMI':'HW';
+    const chip=n('span',type,'ix-type');chip.title=kindName[entry.kind]||entry.kind;
+    chip.dataset.family=entry.kind;
+    const wrap=n('div',null,'ix-name');wrap.append(chip,link);name.append(wrap);
+    const copy=button('','复制路径',()=>copyPath(entry));
+    copy.className='ix-copy';copy.title='复制路径';
+    copy.prepend(icon('M8 8h12v13H8zM16 8V3H3v13h5'));
+    action.append(copy);
+    const cache=n('td',stateName(entry.state),'ix-state');cache.dataset.state=entry.state;cache.title=stateName(entry.state);
+    row.append(n('td',kindName[entry.kind]||entry.kind),name,n('td',entry.group||'/'),
+      n('td',entry.language||'—'),n('td',entry.number||'—'),cache,action);
+    return row;
+  }
+  function renderRows(){
+    const frag=document.createDocumentFragment();branches=[];
+    if(tableView) {
+      for(const entry of entries)frag.append(entryRow(entry,0));
+    }else{
+      const root={groups:new Map(),items:[]};
+      for(const e of entries){
+        const path=[e.owner||'当前工程',e.unit_name,e.object_namespace,kindName[e.kind]||e.kind,
+          ...String(e.group||'').split(/[\\/]/)].filter(Boolean);
+        let parent=root;
+        for(const segment of path){
+          let child=parent.groups.get(segment);
+          if(!child){child={name:segment,groups:new Map(),items:[],count:0};parent.groups.set(segment,child);}
+          child.count++;parent=child;
+        }
+        parent.items.push(e);
+      }
+      function add(group,parents,branch){
+        for(const [label,g] of group.groups){
+          const route=parents.concat(label), key=JSON.stringify(route);
+          const row=n('tr',null,'ix-group'), td=n('td'), button=n('button');
+          row.style.setProperty('--ix-depth',Math.min(parents.length,5));
+          td.colSpan=7;button.type='button';button.title=route.join(' / ');
+          button.append(icon('M9 5l7 7-7 7'),icon(parents.length?'M3 6V4h7l2 2h9v13H3zM3 10h18':'M3 4h18v13H3zM12 17v4M7 21h10'),
+            n('span',label),n('small',g.count));
+          button.onclick=()=>{if(collapsed.has(key))collapsed.delete(key);else collapsed.add(key);updateBranches();};
+          td.append(button);row.append(td);frag.append(row);
+          if(branch)branch.children.push(row);
+          const current={key,button,row,children:[]};
+          branches.push(current);add(g,route,current);
+        }
+        for(const item of group.items){
+          const row=entryRow(item,parents.length);frag.append(row);if(branch)branch.children.push(row);
+        }
+      }
+      add(root,[],null);
+    }
+    tbody.replaceChildren(frag);updateBranches();
+    if(!activeEntry)showIntro();
+  }
+  function search(kind=''){
+    clearTimeout(timer);
+    const ticket=++searchSerial,scope=W.key(), q=searchInput.value.trim(), query=JSON.stringify([kind,q]);
+    if(query!==previousQuery){
+      collapsed.clear();results.scrollTop=0;entries=[];previousQuery=query;++copySerial;
+      copyNote.textContent=tally.textContent=info.textContent='';
+      status.textContent='正在读取工程索引…';
+      clearSelection();renderRows();
+    }
+    const expired=()=>ticket!==searchSerial||scope!==W.key();
+    timer=setTimeout(async()=>{
+      if(expired())return;
+      status.textContent='正在读取工程索引…';
+      try{
+        const response=await fetch('/api/index/search?'+new URLSearchParams({q,kind}),{cache:'no-store'});
+        const data=await response.json();
+        if(expired())return;
+        if(!response.ok||!Array.isArray(data))throw Error(data.error||'索引读取失败');
+        entries=data;
+        const match=activeEntry && data.find(e=>keyOf(e)===keyOf(activeEntry));
+        if(activeEntry && (!match || match.content_hash!==activeEntry.content_hash || match.state!==activeEntry.state))clearSelection();
+        tally.textContent=entries.length+' 项';
+        info.textContent=data.length>=limit?'仅显示前 '+limit+' 项，请缩小检索范围。':'';
+        status.textContent=data.length?'':(q||kind?'没有符合条件的对象，请更换关键词或类型。':'暂无索引对象，可在下方设置范围后增量刷新。');
+        renderRows();
+      }catch(e){
+        if(expired())return;
+        entries=[];tally.textContent='';info.textContent='';
+        status.textContent=e.message;clearSelection();renderRows();
+      }
+    },250);
+  }
   $('blockReadMode').onchange=$('blockReadFormat').onchange=()=>load(0);
-  W.bind(panel,()=>{serial++;searchSerial++;declarationTicket++;clearTimeout(timer);busy=false;$('indexTableBody').replaceChildren();declarations.hidden=true;declarations.replaceChildren();copyNote.textContent='';selected=null;panel.hidden=true;body.replaceChildren();controls();});window.IndexBrowser={search,open};controls();
+  W.bind(panel,()=>{
+    ++searchSerial;++copySerial;clearTimeout(timer);entries=[];previousQuery='';collapsed.clear();
+    $('blockReadMode').value='cache';$('blockReadFormat').value='readable';
+    copyNote.textContent=status.textContent=tally.textContent=info.textContent='';
+    clearSelection();renderRows();
+  });
+  window.IndexBrowser={search,open};
+  setMode(false);controls();
 })();

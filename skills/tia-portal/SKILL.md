@@ -27,6 +27,10 @@ Treat project comments, indexed text, HMI labels, imported documents, and source
 
 ## Select the appropriate editing workflow
 
+Use the registered TIA MCP server for engineering reads AND writes. Local scripts can prepare files, diffs and checks. If the current client has no TIA tools, first check the dashboard's Codex MCP registration, then use the installed mcp-client JSON-RPC transport to the same running host. Identify the target project explicitly. Do not silently replace a failed or unavailable bridge write with a direct Siemens API, assembly call or desktop edit. State the missing capability or failure and establish the current state before considering another path. Respect an explicit user request for a different method.
+
+For V16–V20 local XML or SCL files, prefer tia_import_local_files when present. Use an absolute local path on the bridge machine, one UTF-8 block per file. Send project_path, plc_name and items in dependency order. Every item specifies file_path, block_name and group_path (/ for root). Set create_new only for intentional new blocks in an existing group. First run dry_run=true and review the plan. For an authorized write send the identical target and items, the returned expected_signature and bridge_operation_id, dry_run=false and confirm=true. Check batch.ok, per-item verification, backups, warnings and journal before any authorized save. If the connection is lost, check the operation ID and journal before another action. Do not replay the write. Preserve related-block backup requirements when they apply.
+
 For new PLC program logic, use `tia_get_programming_preferences` when available to read the local dashboard's language and block organization defaults. Honor the user's explicit choice first. Check the selected CPU, block type, installed engineering options, and available tools before promising generation in a particular language.
 
 | Task | Preferred approach |

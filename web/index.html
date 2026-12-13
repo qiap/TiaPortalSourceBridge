@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TIA Portal Source Bridge - 可视化控制看板</title>
-  <link rel="icon" href="/favicon.ico" type="image/x-icon">
+  <link rel="icon" href="/favicon.ico?v=cyan-link-1" type="image/x-icon">
   <script src="/theme-init.js"></script>
   <script src="/dashboard-requests.js"></script>
   <style>
@@ -371,6 +371,17 @@
       font-size: 12px;
       color: var(--text-muted);
     }
+    #indexOverview .card-header, #indexOverview .index-row {
+      display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;
+    }
+    #indexOverview .index-row {font-size:13px}
+    #indexOverview .index-row + .index-row {margin-top:10px}
+    #indexOverview .badge {font-size:13px;white-space:nowrap}
+    #indexOverview .metric-desc {line-height:1.65;overflow-wrap:anywhere}
+    #indexCheckForm {border-top:1px solid var(--card-border);margin-top:14px;padding-top:12px}
+    #indexCheckForm label {display:inline-flex;align-items:center;gap:6px}
+    #indexCheckForm input[type=number] {width:80px;min-width:0;padding:5px;color:var(--text);background:var(--card-bg);border:1px solid var(--card-border);border-radius:5px}
+    #indexCheckForm input[type=checkbox] {width:auto;accent-color:var(--primary)}
 
     /* Process Table & Lists */
     table.data-table {
@@ -392,42 +403,7 @@
       background: rgba(255,255,255,0.03);
     }
 
-    /* Actions Grid */
-    .action-panel {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-      gap: 14px;
-      margin-top: 10px;
-    }
-    .action-card {
-      background: var(--ui-243248);
-      border: 1px solid var(--card-border);
-      padding: 14px;
-      border-radius: 8px;
-      cursor: pointer;
-      transition: all 0.2s;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .action-card:hover {
-      border-color: var(--primary);
-      transform: translateY(-2px);
-      box-shadow: 0 4px 12px rgba(0, 163, 166, 0.2);
-    }
-    .action-card-title {
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--ui-fff);
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .action-card-desc {
-      font-size: 12px;
-      color: var(--text-muted);
-      line-height: 1.4;
-    }
+
 
     /* Console Drawer */
     .console-box {
@@ -704,15 +680,20 @@
   <link rel="stylesheet" href="/workbench.css">
   <link rel="stylesheet" href="/io-layout.css">
   <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/bridge-shell.css">
+  <link rel="stylesheet" href="/work-pages.css">
+  <link rel="stylesheet" href="/index-browser.css">
+  <link rel="stylesheet" href="/guide-cylinder.css">
+  <link rel="stylesheet" href="/check-panels.css">
 </head>
 <body>
 
   <!-- Header -->
   <header>
     <div class="brand">
-      <div class="logo-badge">TIA BRIDGE</div>
+      <img class="bridge-mark" width="32" height="32" src="/favicon.ico?v=cyan-link-1" alt="">
       <div class="brand-title">
-        <span>控制看板</span>
+        <span>TIA Bridge</span>
         <span class="version-tag" id="toolVersion">读取版本…</span>
       </div>
     </div>
@@ -735,7 +716,7 @@
         <div class="project-menu-header">
           <div class="menu-title">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h7"></path></svg>
-            博途工程切换与自适应
+            切换博途工程
           </div>
           <button class="btn btn-xs" onclick="refreshProjects(event)" title="强制重新扫描博途进程与工程">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
@@ -745,7 +726,7 @@
 
         <!-- Section: Running in TIA Portal -->
         <div class="menu-section-label" id="runningSectionLabel">
-          <span>🟢 运行中的博途工程</span>
+          <span>运行中的博途工程</span>
           <span class="badge badge-success" id="runningCountBadge">0</span>
         </div>
         <div class="project-list" id="runningProjectList">
@@ -754,7 +735,7 @@
 
         <!-- Section: History / Local Projects -->
         <div class="menu-section-label" id="historySectionLabel">
-          <span>📁 历史与本地工程</span>
+          <span>历史与本地工程</span>
         </div>
         <div class="project-list" id="historyProjectList">
         </div>
@@ -770,9 +751,9 @@
     </div>
 
     <div class="header-actions">
-      <button class="btn btn-sm" onclick="fetchStatus(true)" title="只刷新连接状态，不重新读取工程源码">
+      <button class="btn" id="featureFinder" type="button" aria-haspopup="dialog" aria-label="搜索功能" title="搜索功能 (Ctrl + K)"><span>搜索功能</span><kbd>Ctrl K</kbd></button>
+      <button class="btn btn-sm" id="refreshConnection" onclick="fetchStatus(true)" aria-label="刷新连接状态" title="只刷新连接状态，不重新读取工程源码">
         <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
-        刷新连接状态
       </button>
       <button class="btn btn-sm" onclick="shutdownServer()" style="background:rgba(239,68,68,0.15); color:var(--ui-f87171); border:1px solid rgba(239,68,68,0.35);" title="退出后台服务进程">
         <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18.364 5.636a9 9 0 010 12.728m0 0l-2.829-2.829m2.829 2.829L12 12m0 0V3m0 9a9 9 0 11-6.364-2.636"></path></svg>
@@ -782,7 +763,7 @@
   </header>
 
   <!-- Navigation Tabs -->
-  <nav class="nav-tabs">
+  <nav class="nav-tabs" aria-label="功能导航">
     <button class="tab-btn active" onclick="switchTab('dashboard')">
       📊 控制中心
     </button>
@@ -802,7 +783,7 @@
       🎮 仿真驾驶舱
     </button>
     <button class="tab-btn" onclick="switchTab('tools')">
-      MCP 工具字典 <span id="toolCountNav" class="nav-count">82</span>
+      MCP 工具字典 <span id="toolCountNav" class="nav-count">—</span>
     </button>
     <button class="tab-btn" onclick="switchTab('logs')">
       📜 运行日志
@@ -811,71 +792,168 @@
 
   <!-- Main Content -->
   <main>
+    <div class="page-heading"><h1 id="pageTitle">控制中心</h1></div>
     <!-- TAB 1: Dashboard -->
     <div id="tab-dashboard" class="tab-content active">
-      <div class="grid-4">
+      <div class="grid-4 overview-grid">
         <div class="card">
           <div class="card-header">
-            <span class="card-title">TIA Portal 运行状态</span>
-            <span class="badge badge-teal" id="tiaStatusBadge">检测中</span>
+            <span class="card-title">TIA Portal</span>
           </div>
           <div class="metric-value" id="tiaVersionVal">--</div>
-          <div class="metric-desc" id="tiaProcessDesc">检测本机博途后台进程</div>
+          <svg class="blueprint" viewBox="0 0 110 104" aria-hidden="true">
+            <path fill="var(--art-4)" d="M6 77 55 49l51 27-49 26z"/>
+            <g stroke="var(--art-1)" stroke-linejoin="round" stroke-width="1.3">
+              <path fill="var(--art-2)" d="M25 81v-4l20-9 32 15v4L57 97Z"/>
+              <path fill="var(--art-4)" d="m25 77 20-9 32 15-20 10Z"/>
+              <path fill="var(--art-2)" d="M42 73V59l22 10v12l-6 3Z"/>
+              <path fill="var(--art-3)" d="M42 73V59l16 8v17Z"/>
+              <path fill="var(--art-2)" d="M15 15q0-3 3-4l6-3q2-1 6 1l60 28q4 2 4 6v41l-9 5Z"/>
+              <path fill="var(--art-4)" d="M15 15q0-4 5-2l61 29q5 2 5 7v37q0 5-5 3L19 60q-4-2-4-6Z"/>
+              <path fill="var(--art-3)" d="m20 19 61 29v33L20 52Z"/>
+              <path fill="none" d="M85 45l8-4M46 68l7 3"/>
+              <g transform="matrix(1 .475 0 1 26 26)" fill="none" stroke-width="1.7">
+                <path d="M0 1v21M48 1v21M0 6h7m4 0h9m4 0h13m6 0h5M7 2v8m4-8v8m9-8v8m4-8v8M0 17h15m5 0h17m6 0h5m-33-4v8m5-8v8"/>
+                <circle cx="40" cy="6" r="3.4" fill="var(--art-5)"/><circle cx="40" cy="17" r="3.4" fill="var(--art-4)"/>
+              </g>
+            </g>
+          </svg>
+          <div class="metric-bottom"><span class="badge badge-teal" id="tiaStatusBadge">检测中</span>
+            <button id="portalInfo" type="button" class="plain-icon" aria-label="博途进程详情" popovertarget="portalInfoText"></button>
+          </div>
+          <div popover id="portalInfoText"><strong>博途进程详情</strong><div id="tiaProcessDesc">检测本机博途后台进程</div></div>
         </div>
 
         <div class="card">
           <div class="card-header">
             <span class="card-title">当前目标 PLC</span>
-            <button class="btn btn-sm" id="refreshPlcBtn" onclick="refreshPlcs(true)" style="padding: 2px 8px; font-size: 11px;">🔄 实时读取</button>
           </div>
           <div class="metric-value" id="plcNameVal" style="font-size: 20px; word-break: break-all;">--</div>
-          <div class="metric-desc" id="plcGroupDesc">实时从博途工程读取</div>
+          <svg class="blueprint" viewBox="0 0 110 104" aria-hidden="true">
+            <path fill="var(--art-4)" d="M3 69 44 48l64 31-41 22Z"/>
+            <g stroke="var(--art-1)" stroke-width="1.2" stroke-linejoin="round">
+              <path fill="var(--art-2)" d="M67 95V42l33-16v53Z"/>
+              <path fill="var(--art-4)" d="m12 16 32-15 56 25-33 16Z"/>
+              <path fill="var(--art-3)" d="M12 16 67 42v53L12 69Z"/>
+              <path fill="var(--art-4)" d="m16 21 17 8v42l-17-8Z"/>
+              <path fill="var(--art-1)" d="m19 28 11 5v12l-11-5Z"/>
+              <path fill="var(--art-3)" d="m21 32 7 3v5l-7-3Z"/>
+              <g fill="none">
+                <path d="M37 81V28L69 12M47 86V33l32-16M57 90V37l32-16M74 45v39l22-11V34Z"/>
+                <path d="m20 53 9 4m-9 0 9 4m-9 0 9 4M41 36l2 1m8 4 2 1m8 4 2 1"/>
+                <path stroke-width="2.3" stroke-dasharray="2.2 2.4" d="M42 43v27m10-22v27m10-23v27"/>
+                <path d="m21 16 16-8m-12 10 16-8m-12 10 16-8m-12 10 16-8M43 26l16-8M53 31l16-8M63 36l16-8M78 49l14-7m-14 11 14-7m-14 11 14-7m-14 11 14-7"/>
+              </g>
+            </g>
+          </svg>
+          <div class="metric-bottom"><span id="plcGroupDesc" class="metric-desc">正在确认设备</span><button class="plain-icon" id="refreshPlcBtn" title="从博途重新读取 PLC" aria-label="重新读取 PLC" onclick="refreshPlcs(true)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4v6h6m10 10v-6h-6M20 10A8 8 0 0 0 5 8M4 14a8 8 0 0 0 15 2"/></svg></button></div>
           <div id="plcSelectorContainer" style="margin-top: 8px; display: none;">
-            <select id="plcSelectDropdown" onchange="onSelectPlc(this.value)" class="search-input" style="padding: 4px 8px; font-size: 12px; width: 100%; border-color: var(--primary);">
+            <select id="plcSelectDropdown" aria-label="切换目标 PLC" onchange="onSelectPlc(this.value)" class="search-input" style="padding: 4px 8px; font-size: 12px; width: 100%; border-color: var(--primary);">
             </select>
           </div>
         </div>
 
         <div class="card">
           <div class="card-header">
-            <span class="card-title">历史备份数量</span>
-            <span class="badge badge-amber">Safety</span>
+            <span class="card-title">历史备份</span>
           </div>
           <div class="metric-value" id="backupCountVal">0</div>
-          <div class="metric-desc">块与组态自动备份快照</div>
+          <svg class="blueprint" viewBox="0 0 110 104" aria-hidden="true">
+            <path fill="var(--art-4)" d="M3 75 51 51l54 24-49 26Z"/>
+            <g stroke="var(--art-1)" stroke-linejoin="round" stroke-width="1.25">
+              <g id="archiveLayer">
+                <path fill="var(--art-3)" d="M11 59 52 39l43 20v13L54 93 11 72Z"/>
+                <path fill="var(--art-2)" d="M54 80 95 59v13L54 93Z"/>
+                <path fill="var(--art-4)" d="M11 59 52 39l43 20-41 21Z"/>
+                <path stroke-width="2.5" d="M18 68l10 5m15 7 2 1"/>
+              </g>
+              <use href="#archiveLayer" y="-17"/><use href="#archiveLayer" y="-34"/>
+              <path fill="var(--art-3)" d="m33 25 19-10 21 10-19 10z"/>
+              <circle fill="var(--art-5)" cx="83" cy="71" r="18"/>
+              <circle fill="var(--art-4)" cx="81" cy="72" r="17"/>
+              <path d="M81 62v11l8 4" stroke-width="3" fill="none" stroke-linecap="round"/>
+            </g>
+          </svg>
+          <div class="metric-bottom"><button class="text-link" id="openBackups" type="button">查看备份差异</button></div>
         </div>
 
         <div class="card">
           <div class="card-header">
-            <span class="card-title">工程索引状态</span>
-            <span class="badge badge-green" id="indexBadge">v3.0</span>
+            <span class="card-title">工程索引</span>
           </div>
           <div class="metric-value" id="indexStatusVal">未建立</div>
-          <div class="metric-desc" id="indexDesc">秒级查询两阶段符号索引</div>
+          <svg class="blueprint" viewBox="0 0 110 104" aria-hidden="true">
+            <path fill="var(--art-4)" d="m2 76 47-22 53 22-48 25Z"/>
+            <g stroke="var(--art-1)" stroke-width="1.35" stroke-linejoin="round">
+              <path fill="var(--art-2)" d="M9 22 44 5l18 9 6 10 22 10v44L57 94 9 72Z"/>
+              <path fill="var(--art-3)" d="m9 22 19 9 5 10 24 11v42L9 72Z"/>
+              <path fill="var(--art-4)" d="m17 24 20-9 48 22v34L63 82Z"/>
+              <path fill="var(--art-4)" d="m15 31 15-7 49 23v35L57 91 15 67Z"/>
+              <path fill="var(--art-3)" d="m9 33 48 22v39L9 72Z"/>
+              <path fill="var(--art-2)" d="M57 55 90 39v39L57 94Z"/>
+              <path stroke-width="2.5" d="m17 47 19 9m-19-3 13 6"/>
+              <path fill="var(--art-1)" d="m83 63 4-3 16 21-6 4Z"/>
+              <circle cx="75" cy="51" r="19" fill="var(--art-5)"/>
+              <circle cx="73" cy="52" r="17" fill="var(--art-4)"/>
+              <path stroke-width="2" stroke-linecap="round" fill="none" d="M62 52q1-9 11-11"/>
+            </g>
+          </svg>
+          <div class="metric-bottom"><button class="text-link" id="indexDesc" onclick="switchTab('index')" type="button">检索工程</button><span class="badge" id="indexBadge" hidden></span></div>
         </div>
       </div>
 
-      <section class="card" id="mcpControl" style="margin-bottom:24px" aria-labelledby="mcpControlTitle">
+      <aside class="home-side" aria-label="工程操作与服务">
+      <section class="card" id="quickPanel">
+        <div class="card-header">
+          <span class="card-title">常用操作</span>
+          <span class="badge badge-teal" id="actionStatusBadge">空闲</span>
+        </div>
+        <div class="quick-links">
+          <button type="button" data-icon="compile" onclick="runAction('compile', '编译当前 PLC')">编译 PLC</button>
+          <button type="button" data-icon="export" onclick="runAction('export', '导出 PLC 与 HMI 源码')">导出全部源码</button>
+          <button type="button" data-icon="import" onclick="runAction('import', '把已修改的源码导回 TIA Portal')">导回博途</button>
+          <button type="button" data-icon="compare" id="compareProjects">双工程对比</button>
+        </div>
+        <div class="quick-scope">
+          <select id="indexScopeQuick" aria-label="索引范围" onchange="setIndexScope(this.value)">
+            <option value="PLC">PLC</option><option value="HMI">HMI</option><option value="Hardware">硬件</option><option value="All">全部</option>
+          </select>
+          <button class="btn btn-primary" onclick="runAction('build-index', '增量更新工程索引')">增量更新索引</button>
+        </div>
+      </section>
+      <section class="card" id="mcpControl" aria-labelledby="mcpControlTitle">
         <div class="card-header"><span class="card-title" id="mcpControlTitle">本机 MCP 服务</span><span class="badge" id="mcpHostBadge">正在检查</span></div>
-        <div class="metric-desc"><span id="mcpWindowsUser"></span> <span id="mcpOpennessGroup"></span></div>
         <p id="mcpHostMessage" class="metric-desc" role="status"></p>
+        <div class="service-switch">
         <button type="button" class="btn btn-sm" id="mcpHostStart" disabled>启动 MCP</button>
         <button type="button" class="btn btn-sm" id="mcpHostStop" disabled>停止 MCP</button>
+        </div>
+        <details id="mcpPermissions">
+          <summary>Openness 权限与白名单</summary>
+          <p id="mcpWindowsUser"></p><p id="mcpOpennessGroup"></p>
+          <button type="button" class="btn btn-sm" onclick="runAction('trust', '注册 Openness 白名单')">注册白名单</button>
+        </details>
       </section>
+      </aside>
+      <div class="home-main">
       <div id="dashboardExecutionSlot"><section class="card" id="executionJournal" style="margin-bottom:24px" aria-labelledby="executionTitle">
         <div class="card-header" style="flex-wrap:wrap;gap:8px">
           <span class="card-title" id="executionTitle">执行日志</span>
-          <label>显示 <select id="executionFilter" class="btn btn-sm">
+          <input id="journalSearch" type="search" placeholder="搜索操作、工程或原因" aria-label="搜索执行日志">
+          <label class="journal-select">显示 <select id="executionFilter" class="btn btn-sm">
             <option value="all">全部任务</option><option value="running">执行中</option>
             <option value="completed">成功</option><option value="failed">失败</option>
             <option value="attention">警告、取消或结果待确认</option>
           </select></label>
         </div>
-        <div id="executionSummary" style="margin:8px 0;color:var(--text-muted)">正在连接执行日志…</div>
-        <div style="max-height:420px;overflow:auto">
+        <div id="journalFilters" role="group" aria-label="按执行结果筛选"></div>
+        <div id="executionSummary" role="status">正在连接执行日志…</div>
+        <div class="journal-table">
           <table class="execution-table"><thead><tr><th>开始时间</th><th>结果</th><th>来源 / 操作</th><th>工程或对象</th><th>耗时</th><th>进度或原因</th></tr></thead><tbody id="executionRows"></tbody></table>
         </div>
-        <section id="engineeringHistory" aria-labelledby="engineeringHistoryTitle" style="margin-top:28px;border-top:1px solid var(--card-border);padding-top:20px">
+        <div class="journal-footer"><span id="journalCount"></span><label title="只合并相邻且成功的工程列表查询，时间与耗时取最新一条"><input id="foldDiscovery" type="checkbox" checked> 合并重复的工程查询</label><span>保留进行中任务及最近 100 条结果</span></div>
+        <details id="cylinderHistory"><summary>气缸变更记录与恢复</summary>
+        <section id="engineeringHistory" aria-labelledby="engineeringHistoryTitle">
           <div class="card-header" style="flex-wrap:wrap;gap:8px">
             <span class="card-title" id="engineeringHistoryTitle">工程变更记录 · 气缸</span>
             <button type="button" class="btn btn-sm" id="engineeringHistoryRefresh">刷新记录</button>
@@ -895,47 +973,13 @@
             <div id="engineeringTaskBody"></div>
           </section>
         </section>
+        </details>
       </section></div>
-      <!-- Quick Operations -->
-      <div class="card" style="margin-bottom: 24px;">
-        <div class="card-header">
-          <span class="card-title">⚡ 常用工程操作 (一键快捷指令)</span>
-          <span class="badge badge-teal" id="actionStatusBadge">空闲</span>
-        </div>
-        <div class="action-panel">
-          <div class="action-card" onclick="runAction('trust', '注册 Openness 白名单')">
-            <div class="action-card-title">🛡️ 注册白名单</div>
-            <div class="action-card-desc">自动将此工具注册入博途免授权白名单，解决弹窗超时。</div>
-          </div>
-          <div class="action-card" onclick="runAction('export', '导出 PLC 与 HMI 源码')">
-            <div class="action-card-title">📤 导出全部源码</div>
-            <div class="action-card-desc">导出为 .scl/.db/.udt 与 SimaticML XML，供 AI 分析修改。</div>
-          </div>
-          <div class="action-card" onclick="runAction('import', '把已修改的源码导回 TIA Portal')">
-            <div class="action-card-title">📥 导回博途</div>
-            <div class="action-card-desc">将源码导回工程，自动按依赖顺序导入并编译。</div>
-          </div>
-          <div class="action-card" onclick="runAction('compile', '编译当前 PLC')">
-            <div class="action-card-title">⚙️ 编译 PLC</div>
-            <div class="action-card-desc">触发全量或增量一致性编译，返回结构化诊断。</div>
-          </div>
-          <div class="action-card">
-            <div class="action-card-title">🔄 建立工程索引</div>
-            <div class="action-card-desc">按所选范围读取内容，覆盖范围提示不计为失败。</div>
-            <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-              <select id="indexScopeQuick" aria-label="索引范围" onchange="setIndexScope(this.value)">
-                <option value="PLC">PLC</option><option value="HMI">HMI</option><option value="Hardware">硬件</option><option value="All">全部</option>
-              </select>
-              <button class="btn btn-sm btn-primary" onclick="runAction('build-index', '增量更新工程索引')">增量更新</button>
-            </div>
-          </div>
-        </div>
       </div>
-
       <!-- Live Execution Console -->
-      <div class="card">
+      <div class="card" id="homeConsole">
         <div class="card-header">
-          <span class="card-title">📟 实时任务执行控制台</span>
+          <span class="card-title">任务控制台</span>
           <button class="btn btn-sm" onclick="clearConsole()">清空控制台</button>
         </div>
         <div class="console-box" id="executionConsole">
@@ -1103,39 +1147,18 @@
 
     <!-- TAB 3: Project Index -->
     <div id="tab-index" class="tab-content">
-      <div class="card" style="margin-bottom: 20px;">
-        <div class="card-header">
-          <span class="card-title">工程索引概览</span>
-          <div style="display:flex;gap:8px;align-items:center">
-            <label for="indexScopeDetail">索引范围</label>
-            <select id="indexScopeDetail" aria-label="索引范围" onchange="setIndexScope(this.value)">
-              <option value="PLC">PLC</option><option value="HMI">HMI</option><option value="Hardware">硬件</option><option value="All">全部</option>
-            </select>
-            <button class="btn btn-sm btn-primary" onclick="runAction('build-index', '增量更新索引')">增量更新</button>
-            <button class="btn btn-sm" onclick="runAction('build-index', '强制重读所选范围', true)">强制重建</button>
-          </div>
-        </div>
-        <p id="indexCoverage" class="metric-desc" aria-live="polite"></p>
-        <div class="grid-4" id="indexStatsGrid" style="margin-bottom: 0;">
-          <div><span class="metric-desc">总对象数:</span> <b id="idxTotal">--</b></div>
-          <div><span class="metric-desc">程序块 (Blocks):</span> <b id="idxBlocks">--</b></div>
-          <div><span class="metric-desc">数据类型 (UDTs):</span> <b id="idxTypes">--</b></div>
-          <div><span class="metric-desc">全局变量表:</span> <b id="idxTags">--</b></div>
-        </div>
-      </div>
-
-      <div class="card">
+      <div class="card" id="indexLookup">
         <div class="search-bar">
-          <input type="text" class="search-input" id="indexSearchInput" placeholder="输入对象名称、组路径或所属设备搜索（例如 DB_OP275、Manual、Motor）..." oninput="onSearchIndex()">
+          <input type="search" class="search-input" id="indexSearchInput" aria-label="搜索工程对象" placeholder="搜索对象、组路径或设备，例如 DB_Demo、Motor" oninput="onSearchIndex()">
         </div>
         <div class="filter-pills">
-          <div class="pill active" onclick="setKindFilter('')">全部</div>
-          <div class="pill" onclick="setKindFilter('Block')">程序块 (FB/FC/DB/OB)</div>
-          <div class="pill" onclick="setKindFilter('Type')">数据类型 (UDT)</div>
-          <div class="pill" onclick="setKindFilter('TagTable')">变量表 (TagTable)</div>
-          <div class="pill" onclick="setKindFilter('HMIScreen')">HMI 画面</div>
+          <button type="button" class="pill active" onclick="setKindFilter('')">全部</button>
+          <button type="button" class="pill" onclick="setKindFilter('Block')">程序块 (FB/FC/DB/OB)</button>
+          <button type="button" class="pill" onclick="setKindFilter('Type')">数据类型 (UDT)</button>
+          <button type="button" class="pill" onclick="setKindFilter('TagTable')">变量表 (TagTable)</button>
+          <button type="button" class="pill" onclick="setKindFilter('HMIScreen')">HMI 画面</button>
         </div>
-        <table class="data-table">
+        <div class="index-results"><table class="data-table">
           <thead>
             <tr>
               <th>类型</th>
@@ -1148,10 +1171,54 @@
             </tr>
           </thead>
           <tbody id="indexTableBody">
-            <tr><td colspan="7" style="text-align:center; color:var(--text-muted);">请输入关键词查询工程资产...</td></tr>
+            <tr><td colspan="7" style="text-align:center; color:var(--text-muted);">输入名称或路径，查找工程中的对象</td></tr>
           </tbody>
-        </table>
+        </table></div>
       </div>
+      <div class="card" id="indexOverview" style="margin-bottom: 20px;">
+        <div class="card-header">
+          <span class="card-title">工程索引概览</span>
+          <div class="index-row">
+            <button type="button" class="btn btn-sm" onclick="loadIndexSummary()">刷新状态</button>
+            <label for="indexScopeDetail">索引范围</label>
+            <select id="indexScopeDetail" aria-label="索引范围" onchange="setIndexScope(this.value)">
+              <option value="PLC">PLC</option><option value="HMI">HMI</option><option value="Hardware">硬件</option><option value="All">全部</option>
+            </select>
+            <button class="btn btn-sm btn-primary" onclick="runAction('build-index', '增量刷新所选范围')">增量刷新</button>
+            <button class="btn btn-sm" onclick="runAction('build-index', '全量重读所选范围', true)">全量重建所选范围</button>
+          </div>
+        </div>
+        <div class="index-row" id="indexStatsGrid">
+          <span>工程对象 <b id="idxTotal">—</b></span>
+          <span class="badge badge-teal">已缓存 <b id="idxReady">—</b></span>
+          <span class="badge badge-blue">待核验 <b id="idxUnverified">—</b></span>
+          <span class="badge badge-amber">失效 <b id="idxStale">—</b></span>
+          <span class="badge badge-red">错误 <b id="idxErrors">—</b></span>
+          <span>仅目录 <b id="idxCatalog">—</b></span>
+          <span title="待核验、失效、错误和仅目录的合计">待刷新合计 <b id="idxPending">—</b></span>
+        </div>
+        <p id="indexCoverage" class="metric-desc" aria-live="polite"></p>
+        <div class="index-row">
+          <span class="metric-desc">程序块 <b id="idxBlocks">—</b></span>
+          <span class="metric-desc">数据类型 <b id="idxTypes">—</b></span>
+          <span class="metric-desc">变量表 <b id="idxTags">—</b></span>
+          <span class="metric-desc">待核验表示缺少可靠的变更标记。自动核查需已建立目录，且 MCP 已连接本工程。</span>
+        </div>
+        <form id="indexCheckForm" class="index-row">
+          <label><input type="checkbox" id="idxAuto" disabled>空闲时自动核查本工程</label>
+          <label>空闲等待 <input id="idxIdle" type="number" min="1" max="3600" required disabled> 秒</label>
+          <label>目录核对间隔 <input id="idxInterval" type="number" min="5" max="86400" required disabled> 秒</label>
+          <button type="submit" class="btn btn-sm" id="idxSave" disabled>保存核查设置</button>
+          <span class="metric-desc" role="status" id="idxSettingsNote"></span>
+        </form>
+        <div class="index-row">
+          <span id="idxCheckState" class="badge badge-blue">等待状态</span>
+          <span class="metric-desc" id="idxCheckTime">暂无核查记录</span>
+          <span class="metric-desc" id="idxCheckResult"></span>
+        </div>
+      </div>
+
+
     </div>
 
     <!-- TAB 4: Simulation Cockpit -->
@@ -1324,6 +1391,8 @@
       </div>
     </div>
     <div id="tab-simulation" class="tab-content">
+      <div id="simSections" class="workspace-subnav" role="group" aria-label="仿真功能"></div>
+      <div id="simPending" role="status" hidden></div>
       <section class="card" id="graphTestPanel" aria-labelledby="gtTitle">
         <div class="card-header"><h3 id="gtTitle">自动流程测试</h3><span class="source-badge">V17 GRAPH · PLCSIM Advanced 5.0</span></div>
         <div class="gt-fields">
@@ -1360,20 +1429,21 @@
         <div class="gt-fields" id="gtControls" hidden><button class="btn btn-primary" id="gtRun">运行到此步</button><button class="btn" id="gtStop" disabled>停止后续激励</button><button class="btn" id="gtQuery" hidden>查询原任务</button></div>
         <div id="gtRunResult" aria-live="polite"></div>
       </section>
-      <div class="card" style="margin-bottom: 20px;">
+      <div class="card" id="simInstancePanel">
         <div class="card-header">
-          <span class="card-title">PLCSIM Advanced 仿真控制器</span>
+          <span class="card-title">本机 PLCSIM Advanced 实例</span>
+          <button class="btn btn-sm" type="button" id="simRefresh" onclick="loadSimulation()">刷新实例</button>
           <span class="badge badge-amber" id="simAvailBadge">检测中</span>
         </div>
-        <p style="font-size: 13px; color: var(--text-muted); line-height: 1.6; margin-bottom: 16px;">
-          通过本机 PLCSIM Advanced API 控制虚拟 PLC 实例。支持 Softbus 模式装载、RUN/STOP 状态切换、以及基于 DB_BridgeSim_AutoReset 的闭环自动复位测试。
-        </p>
-        <div id="simInstancesList">
+        <p class="workspace-note">查看本机的实例状态、通信方式和授权。使用实例名称可进入预检，装载需在预检后另行确认。</p>
+        <datalist id="simNames"></datalist><div id="simInstancesList">
           <div style="color: var(--text-muted); font-size: 13px;">正在获取 PLCSIM Advanced 运行实例...</div>
         </div>
-        <h3 style="margin-top:24px">外设响应与回归检查 · V17</h3>
+      </div>
+      <div class="card" id="simPeripheralPanel">
+        <h3 id="peripheralHeading">外设响应与回归检查 · V17</h3>
         <p>让模拟气缸、传感器等按延时响应命令，并检查指定时刻的结果。仅限本工具创建、已绑定当前工程且处于 RUN 的本机 Softbus 实例。停止后保留仿真值，不会自动复位。</p>
-        <label>受管实例名称 <input id="peripheralInstance" placeholder="BridgeSim_..."></label>
+        <label>受管实例名称 <input id="peripheralInstance" list="simNames" placeholder="BridgeSim_..."></label>
         <p>规则使用符号名：command 为命令，feedback 为反馈；延时单位毫秒。invert 反向反馈，stuck / stuck_value 模拟卡住。stimuli 为定时输入，assertions 为定时检查。</p>
         <textarea id="peripheralConfig" rows="12" style="width:100%;font-family:monospace" aria-label="外设仿真规则">{
   "duration_ms": 10000, "interval_ms": 50, "max_lateness_ms": 500,
@@ -1392,54 +1462,76 @@
     <!-- TAB 5: MCP Tools Catalog -->
     <div id="tab-tools" class="tab-content">
       <section class="card" aria-labelledby="aiSkillTitle">
-        <div class="card-header"><span class="card-title" id="aiSkillTitle">安装 AI 技能</span></div>
-        <p>将内置的 tia-portal 技能安装到选定客户端。首次使用还需在该客户端连接本机 MCP 服务。</p>
+        <div class="card-header"><span class="card-title" id="aiSkillTitle">安装 AI 技能和连接 MCP</span></div>
+        <p>技能提供博途操作指引。选择 Codex 可直接注册本机 MCP 服务，其他客户端可复制通用配置。</p>
         <label>AI 客户端 <select id="aiSkillClient"><option value="dsh">DeepSeek DSH</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
         <button type="button" class="btn" id="aiSkillInstall" disabled>安装技能</button>
         <button type="button" class="btn btn-sm" id="aiSkillRefresh">刷新安装状态</button>
         <button type="button" class="btn btn-sm" id="aiSkillCopy" disabled>复制通用 MCP JSON 配置</button>
         <span id="aiSkillCopyStatus" role="status"></span>
         <p id="aiSkillMessage" role="status" style="overflow-wrap:anywhere"></p>
-      </section>
-      <div class="card">
-        <div class="card-header">
-          <span class="card-title">MCP 工具字典 (共 <span id="toolCountTitle">82</span> 个可用接口)</span>
-          <input type="text" class="search-input" style="max-width: 300px; padding: 6px 12px; font-size: 12px;" placeholder="筛选工具名称或说明..." oninput="filterTools(this.value)">
+        <div id="codexMcpPanel" hidden>
+          <button type="button" class="btn" id="codexMcpRegister" disabled>注册 Codex MCP</button>
+          <p id="codexMcpMessage" role="status" style="overflow-wrap:anywhere"></p>
         </div>
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>接口名称</th>
-              <th>分类</th>
-              <th>安全性</th>
-              <th>功能说明</th>
-            </tr>
-          </thead>
-          <tbody id="toolsTableBody">
-          </tbody>
-        </table>
-      </div>
+      </section>
+      <section class="card" id="toolCatalog" aria-labelledby="toolCatalogTitle">
+        <div class="card-header">
+          <span class="card-title" id="toolCatalogTitle">MCP 工具字典</span>
+          <span class="tool-count"><span id="toolMatches" role="status"></span>共 <span id="toolCountTitle">—</span> 项</span>
+        </div>
+        <div class="tool-filters" role="search" aria-label="筛选 MCP 工具">
+          <input type="search" id="toolQuery" class="search-input" aria-label="搜索 MCP 工具" placeholder="搜索接口名、功能或说明" oninput="filterTools(this.value)">
+          <select id="toolCategory" aria-label="工具分类" onchange="filterTools()">
+            <option value="">全部分类</option>
+          </select>
+          <select id="toolSafety" aria-label="工具安全性" onchange="filterTools()">
+            <option value="">全部安全级别</option>
+            <option value="read">只读</option>
+            <option value="confirm">需确认</option>
+          </select>
+          <button type="button" class="btn btn-sm" id="toolClear" onclick="clearToolFilters()" disabled>清空筛选</button>
+        </div>
+        <div id="toolFeedback" role="status" hidden></div>
+        <button class="btn btn-sm" type="button" id="toolRetry" hidden onclick="loadTools()">重新读取工具</button>
+        <div class="tool-table-wrap" id="toolTableWrap" hidden>
+          <table class="data-table" aria-labelledby="toolCatalogTitle">
+            <thead>
+              <tr>
+                <th scope="col">接口名称</th>
+                <th scope="col">分类</th>
+                <th scope="col">安全性</th>
+                <th scope="col">功能说明</th>
+              </tr>
+            </thead>
+            <tbody id="toolsTableBody"></tbody>
+          </table>
+        </div>
+      </section>
     </div>
 
     <!-- TAB 6: Logs -->
     <div id="tab-logs" class="tab-content">
-      <div id="logsExecutionSlot"></div>
       <div class="card">
         <div class="card-header">
-          <span class="card-title">📜 运行日志查看器</span>
+          <span class="card-title">服务与编译日志</span>
+          <input type="search" id="logSearch" aria-label="筛选日志行" placeholder="查找接口、错误码或关键字" oninput="renderActiveLog()">
           <div style="display: flex; gap: 8px;">
             <button class="btn btn-sm" onclick="fetchLogs()">刷新日志</button>
           </div>
         </div>
         <div class="filter-pills" style="margin-bottom: 12px;">
-          <div class="pill active" id="logPillMcp" onclick="showLogTab('mcp')">MCP 宿主日志 (last-mcp-host.log)</div>
-          <div class="pill" id="logPillCompile" onclick="showLogTab('compile')">编译日志 (last-compile.log)</div>
-          <div class="pill" id="logPillError" onclick="showLogTab('error')">错误日志 (last-error.log)</div>
+          <button type="button" class="pill active" id="logPillMcp" onclick="showLogTab('mcp')" title="last-mcp-host.log">MCP 宿主</button>
+          <button type="button" class="pill" id="logPillCompile" onclick="showLogTab('compile')" title="last-compile.log">编译诊断</button>
+          <button type="button" class="pill" id="logPillError" onclick="showLogTab('error')" title="last-error.log">错误记录</button>
         </div>
+        <label class="log-follow"><input type="checkbox" id="logFollow" checked> 跟随末尾</label>
+        <span id="logLineCount" class="workspace-note" role="status"></span>
         <div class="console-box" id="logsDisplay" style="height: 520px;">
           正在加载日志...
         </div>
       </div>
+      <div id="logsExecutionSlot"></div>
     </div>
   </main>
 
@@ -1529,8 +1621,8 @@
         if (window.ioTargetChanged) window.ioTargetChanged();
         if (window.diffSync) window.diffSync();
         if (window.reviewSync) window.reviewSync();
-        document.getElementById('toolCountNav').textContent = data.tool_count || 82;
-        document.getElementById('toolCountTitle').textContent = data.tool_count || 82;
+        document.getElementById('toolCountNav').textContent = allTools.length || data.tool_count || '—';
+        document.getElementById('toolCountTitle').textContent = allTools.length || data.tool_count || '—';
 
         document.getElementById('toolVersion').textContent = data.tool_version;
         const activePath = data.active_project || data.project_path || '';
@@ -1598,15 +1690,12 @@
 
         // Real-time PLC update
         const plcName = data.plc_name || '正在读取 PLC…';
-        const hwBadge = data.plc_hardware 
-          ? `<span class="badge badge-cyan" style="margin-left:8px; font-size:12px; font-weight:600; padding:2px 8px; border:1px solid rgba(6,182,212,0.4); vertical-align:middle;" title="实际硬件型号: ${escapeHtml(data.plc_hardware)} ${escapeHtml(data.plc_order_number || '')}">[${escapeHtml(data.plc_hardware)}]</span>` 
-          : '';
-        document.getElementById('plcNameVal').innerHTML = `<span style="color:var(--primary); font-weight:700;">${escapeHtml(plcName)}</span>${hwBadge}`;
+        document.getElementById('plcNameVal').textContent = plcName;
+        document.getElementById('plcNameVal').title = data.target_plc || plcName;
 
-        let desc = '工程设备名称: ' + escapeHtml(plcName);
-        if (data.plc_hardware) desc += ` (硬件: ${escapeHtml(data.plc_hardware)})`;
-        if (data.plc_station) desc += ` · 所属站: ${escapeHtml(data.plc_station)}`;
-        document.getElementById('plcGroupDesc').textContent = desc;
+        const plcInfo = document.getElementById('plcGroupDesc');
+        plcInfo.textContent = data.plc_hardware || data.plc_station || (data.target_plc ? '已选择设备' : '未选择 PLC');
+        plcInfo.title = [plcName, data.plc_hardware, data.plc_order_number, data.plc_station, data.target_plc].filter(Boolean).join('\n');
 
         const plcOptionsKey = JSON.stringify([activePath,data.target_plc,data.available_plcs]);
         if (fetchStatus.plcOptionsKey !== plcOptionsKey) {
@@ -1631,7 +1720,7 @@
         } else {
           idxStatus.textContent = '未建立';
           idxBadge.className = 'badge badge-amber';
-          idxBadge.textContent = 'Missing';
+          idxBadge.textContent = '无快照';
         }
 
         // Action status
@@ -1714,37 +1803,95 @@
     }
 
     let indexSummaryRequest = 0, lastIndexTask = '';
-    async function loadIndexSummary() {
+    async function loadIndexSummary(background=false) {
       const request = ++indexSummaryRequest;
       const coverage = document.getElementById('indexCoverage');
-      coverage.textContent = '正在读取目录…';
+      if (!background) {
+        coverage.textContent = '正在读取目录…';
+        indexCheck.load();
+      }
       try {
         const res = await fetch('/api/index/summary');
         const s = await res.json();
         if (request !== indexSummaryRequest) return;
         if (!res.ok) throw Error(s.error || '目录读取失败');
+        indexCheck.counts(s);
         const names = { plc: 'PLC', hmi: 'HMI', hardware: '硬件' };
-        coverage.textContent = s.has_index ? (s.layers || []).map(l =>
-          (names[l.layer] || l.layer) + ' 已读取 ' + l.ready + '/' + l.total + '，待更新 ' + l.stale +
-          '，待读取 ' + (l.total - l.ready - l.stale - l.errors) + '，失败 ' + l.errors).join(' ｜ ') || '目录为空' : '尚未建立目录';
-        if (s.has_index) {
-          document.getElementById('idxTotal').textContent = s.total_objects;
-          document.getElementById('idxBlocks').textContent = s.blocks_count;
-          document.getElementById('idxTypes').textContent = s.types_count;
-          document.getElementById('idxTags').textContent = s.tags_count;
-        } else {
-          document.getElementById('idxTotal').textContent = '未建立';
-          document.getElementById('idxBlocks').textContent = '--';
-          document.getElementById('idxTypes').textContent = '--';
-          document.getElementById('idxTags').textContent = '--';
-        }
-        onSearchIndex();
+        const layers=(s.layers||[]).map(l=>(names[l.layer]||l.layer)+' 已缓存 '+l.ready+'/'+l.total+
+          '，待核验 '+(l.unverified??'—')+'，失效 '+l.stale+'，错误 '+l.errors);
+        if(s.dirty)layers.push(s.dirty_reason||'工程已变更，请增量刷新。');
+        if(s.warnings?.length)layers.push('目录提示 '+s.warnings.length+' 项 · '+s.warnings.slice(0,2).join(' · '));
+        coverage.textContent=s.has_index?(layers.join(' ｜ ')||'目录为空'):'尚未建立目录，可选择范围后增量刷新。';
+        if(!background||!document.getElementById('indexTableBody').contains(document.activeElement))onSearchIndex();
       } catch (err) {
         if (request !== indexSummaryRequest) return;
         coverage.textContent = err.message;
-        for (const id of ['idxTotal','idxBlocks','idxTypes','idxTags']) document.getElementById(id).textContent = '—';
+        indexCheck.counts({});
       }
     }
+    const indexCheck=(()=>{
+      const el=id=>document.getElementById(id), form=el('indexCheckForm'), note=el('idxSettingsNote');
+      let serial=0, pending=false, dirty=false, lastResult='', ready=false;
+      const inputs=[el('idxAuto'),el('idxIdle'),el('idxInterval')];
+      const counts=s=>{
+        const fields={Total:'total_objects',Ready:'ready',Unverified:'unverified',Stale:'stale',Errors:'errors',
+          Catalog:'catalog_only',Pending:'pending',Blocks:'blocks_count',Types:'types_count',Tags:'tags_count'};
+        for (const [id,key] of Object.entries(fields))el('idx'+id).textContent=s[key]??'—';
+      };
+      const controls=blocked=>{for(const input of form.elements)input.disabled=blocked;};
+      const render=(status,enabled)=>{
+        const states={pending:['等待核查','amber'],running:['正在核查','blue'],complete:['核查完成','teal'],
+          failed:['核查失败','red'],paused:['已暂停','amber'],off:['自动核查已关闭','amber']};
+        const [text,color]=states[enabled?status.state:'off']||['暂无状态','blue'];
+        el('idxCheckState').className='badge badge-'+color;
+        el('idxCheckState').textContent=text;
+        const at=Date.parse(status.last_utc);
+        el('idxCheckTime').textContent=Number.isFinite(at)?'上次完成 '+new Date(at).toLocaleString('zh-CN')+
+          (Number.isFinite(status.last_ms)?' · 耗时 '+status.last_ms+' 毫秒':''):'暂无已完成的核查';
+        const scope=(status.scope||'').split(/,\s*/).map(s=>({Plc:'PLC',Hmi:'HMI',Hardware:'硬件',None:''})[s]??s).filter(Boolean).join('、');
+        el('idxCheckResult').textContent=[scope,status.pending>=0?'排队核对 '+status.pending+' 项':'',status.message].filter(Boolean).join(' · ');
+      };
+      const reset=()=>{
+        serial++;pending=dirty=ready=false;lastResult='';form.reset();controls(true);counts({});
+        render({},true);note.textContent='';el('indexCoverage').textContent='';
+      };
+      async function load(save=false){
+        const target={project_path:currentStatus.active_project||currentStatus.project_path,
+          plc_name:currentStatus.target_plc||'',target_token:currentStatus.target_token};
+        if(!target.target_token||!target.project_path){reset();note.textContent='请先选择工程。';return;}
+        if(pending&&!save)return;
+        const ticket=++serial;pending=true;
+        if(save){controls(true);note.textContent='正在保存…';}
+        try {
+          const url='/api/io/index-check';
+          const res=save?await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({...target,enabled:inputs[0].checked,idle_seconds:inputs[1].valueAsNumber,
+              catalog_seconds:inputs[2].valueAsNumber})}):
+            await fetch(url+'?'+new URLSearchParams(target),{cache:'no-store'});
+          const data=await res.json();
+          if(ticket!==serial)return;
+          if(!res.ok||!data.settings)throw Error(data.error||'无法读取核查设置。');
+          const {settings,status={}}=data;
+          if(!dirty||save){
+            inputs[0].checked=settings.enabled;inputs[1].value=settings.idle_seconds;inputs[2].value=settings.catalog_seconds;
+            dirty=false;note.textContent=data.warning||(save?'已保存到当前工程的索引目录。':'');
+          }
+          ready=true;render(status,settings.enabled);
+          const stamp=JSON.stringify([status.last_utc,status.pending,status.state]);
+          if(lastResult&&stamp!==lastResult&&status.state!=='running')loadIndexSummary(true);
+          lastResult=stamp;
+        } catch(err) {
+          if(ticket===serial){note.textContent=err.message;render({state:'failed',message:'请刷新状态核对。'},true);}
+        } finally {if(ticket===serial){pending=false;controls(!ready);}}
+      }
+      form.oninput=()=>{dirty=true;note.textContent='设置尚未保存。';};
+      form.onsubmit=e=>{e.preventDefault();if(ready)load(true);};
+      window.addEventListener('bridge-target-change',reset);
+      window.addEventListener('bridge-status',e=>{
+        if(e.detail?.ok&&!document.hidden&&el('tab-index').classList.contains('active'))load();
+      });
+      return {load,counts};
+    })();
 
     function onSearchIndex() { if (window.IndexBrowser) window.IndexBrowser.search(activeKindFilter); }
     function setKindFilter(kind) {
@@ -1752,75 +1899,127 @@
       document.querySelectorAll('#tab-index .pill').forEach(p => p.classList.toggle('active', (p.getAttribute('onclick') || '').includes("setKindFilter('" + kind + "')")));
       onSearchIndex();
     }
+    let instanceRequest=0;
     async function loadSimulation() {
-      const container = document.getElementById('simInstancesList');
-      container.innerHTML = '<div style="color:var(--text-muted);font-size:13px;">正在检测 PLCSIM Advanced 实例...</div>';
+      const ticket=++instanceRequest;
+      const container=document.getElementById('simInstancesList');
+      const badge=document.getElementById('simAvailBadge'), refresh=document.getElementById('simRefresh');
+      const names=document.getElementById('simNames');
+      refresh.disabled=true;
+      badge.textContent='检测中';
+      badge.className='badge badge-teal';
+      container.textContent='正在检测本机仿真实例…';
+      names.replaceChildren();
       try {
-        const res = await fetch('/api/simulation/status');
-        const s = await res.json();
-
-        window.dispatchEvent(new CustomEvent('bridge-sim-instances', {detail: s.instances || []}));
-
-        const badge = document.getElementById('simAvailBadge');
-        if (s.available) {
-          badge.textContent = 'API 就绪';
-          badge.className = 'badge badge-green';
-        } else {
-          badge.textContent = '未安装 / 未启动';
-          badge.className = 'badge badge-amber';
-        }
-
-        if (!s.instances || s.instances.length === 0) {
-          container.innerHTML = '<div style="padding:12px;background:var(--ui-0f172a);border-radius:6px;font-size:13px;color:var(--text-muted);">当前无正在运行的受管 PLCSIM Advanced 实例。可调用 tia_simulation_create 创建。</div>';
-          return;
-        }
-
-        container.innerHTML = s.instances.map(inst => `
-          <div style="background:var(--ui-0f172a);border:1px solid var(--card-border);padding:14px;border-radius:8px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;">
-            <div>
-              <div style="font-weight:600;font-size:15px;color:var(--ui-fff);margin-bottom:4px;">${escapeHtml(inst.instance_name)} (ID: ${inst.instance_id})</div>
-              <div style="font-size:12px;color:var(--text-muted);">
-                通信: ${escapeHtml(inst.communication)} | IP: ${escapeHtml(inst.ip_addresses || '未分配')} | 授权: ${escapeHtml(inst.license_status)}
-              </div>
-            </div>
-            <div>
-              <span class="badge ${inst.state === 'Run' ? 'badge-green' : 'badge-amber'}">${escapeHtml(inst.state)}</span>
-            </div>
-          </div>
-        `).join('');
-      } catch (err) {
-        window.dispatchEvent(new CustomEvent('bridge-sim-instances', {detail: []}));
-        container.textContent = '获取仿真状态失败: ' + err.message;
-      }
+        const res=await fetch('/api/simulation/status',{cache:'no-store'});
+        if(!res.ok) throw Error('HTTP '+res.status);
+        const s=await res.json();
+        if(ticket!==instanceRequest)return;
+        const instances=Array.isArray(s.instances)?s.instances:[];
+        window.dispatchEvent(new CustomEvent('bridge-sim-instances',{detail:instances}));
+        badge.textContent=s.available?'API 就绪':'未安装 / 未启动';
+        badge.className='badge '+(s.available?'badge-green':'badge-amber');
+        for(const inst of instances)if(inst.instance_name)names.append(new Option(inst.state||'',inst.instance_name));
+        window.renderSimulationList(container,instances,s.available);
+      } catch(err) {
+        if(ticket!==instanceRequest)return;
+        window.dispatchEvent(new CustomEvent('bridge-sim-instances',{detail:[]}));
+        badge.className='badge badge-red';badge.textContent='读取失败';
+        container.textContent='无法获取仿真状态。'+err.message;
+      } finally {if(ticket===instanceRequest)refresh.disabled=false;}
     }
 
+    // The API's category distinguishes TIA and V21. Group by purpose for display only.
+    const toolGroups = [
+      [/_simulation_/, '仿真'], [/_online_/, '在线监测'], [/_hmi_?/, 'HMI'],
+      [/_hardware_/, '硬件组态'], [/_graph\b|_graph_|_lad\b/, 'GRAPH 与梯形图'],
+      [/_tag_|_types\b/, '变量与数据类型'], [/_index|_references|_search_/, '索引与引用'],
+      [/_process_|_template/, '工艺模板'], [/_block|_source|_local_files|_logic_patch|_compile_plc/, '程序块与源码'],
+      [/_project|_connect|_disconnect|_plcs|_software_units|_backup/, '工程与连接']
+    ];
+    let toolsLoading = false;
+
     async function loadTools() {
-      if (allTools.length > 0) return;
+      if (allTools.length || toolsLoading) return;
+      const feedback = document.getElementById('toolFeedback');
+      const retry = document.getElementById('toolRetry');
+      const category = document.getElementById('toolCategory');
+      toolsLoading = true;
+      retry.hidden = true;
+      feedback.hidden = false;
+      feedback.textContent = '正在读取工具列表…';
       try {
         const res = await fetch('/api/tools');
-        allTools = await res.json();
-        renderTools(allTools);
+        if (!res.ok) throw Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (!Array.isArray(data) || data.some(t => typeof t?.name !== 'string')) throw Error('工具列表格式异常');
+        const tools = data.map(t => ({
+          name:t.name, description:String(t.description || ''), category:String(t.category || ''),
+          safe:t.safe === true, group:toolGroups.find(([pattern]) => pattern.test(t.name))?.[1] || '其他'
+        }));
+        category.replaceChildren(new Option('全部分类', ''));
+        for (const [field, title] of [['group','按用途'], ['category','按接口来源']]) {
+          const options = document.createElement('optgroup');
+          options.label = title;
+          const values = new Set(tools.map(tool => tool[field]).filter(Boolean));
+          for (const value of [...values].sort((a,b) => a.localeCompare(b,'zh-CN'))) {
+            options.append(new Option(value, field + ':' + value));
+          }
+          if (values.size) category.append(options);
+        }
+        allTools = tools;
+        document.getElementById('toolCountNav').textContent = tools.length;
+        document.getElementById('toolCountTitle').textContent = tools.length;
+        if (!tools.length) {
+          feedback.textContent = '当前没有可用的 MCP 工具。';
+          retry.hidden = false;
+          return;
+        }
+        filterTools();
       } catch (err) {
-        console.error(err);
+        feedback.textContent = '读取工具列表失败，请检查本机看板连接后重试。';
+        retry.hidden = false;
+      } finally {
+        toolsLoading = false;
       }
     }
 
     function renderTools(tools) {
-      const tbody = document.getElementById('toolsTableBody');
-      tbody.innerHTML = tools.map(t => `
+      const feedback = document.getElementById('toolFeedback');
+      feedback.hidden = tools.length > 0;
+      feedback.textContent = tools.length ? '' : '没有符合条件的工具。请更换关键词或清空筛选。';
+      const wrap = document.getElementById('toolTableWrap');
+      wrap.hidden = !tools.length;
+      wrap.scrollTop = 0;
+      document.getElementById('toolMatches').textContent = tools.length + ' 项匹配 · ';
+      document.getElementById('toolsTableBody').innerHTML = tools.map(t => `
         <tr>
-          <td style="font-family:var(--font-mono);font-weight:600;color:var(--primary-hover);">${escapeHtml(t.name)}</td>
-          <td><span class="badge badge-teal">${escapeHtml(t.category)}</span></td>
-          <td><span class="badge ${t.safe ? 'badge-green' : 'badge-amber'}">${t.safe ? '只读安全' : '需确认'}</span></td>
-          <td style="color:var(--ui-cbd5e1);font-size:12px;">${escapeHtml(t.description)}</td>
+          <td><code>${escapeHtml(t.name)}</code></td>
+          <td>${escapeHtml(t.group)}<small>${escapeHtml(t.category)}</small></td>
+          <td><span class="badge ${t.safe ? 'badge-green' : 'badge-amber'}">${t.safe ? '只读' : '需确认'}</span></td>
+          <td>${escapeHtml(t.description)}</td>
         </tr>
       `).join('');
     }
 
-    function filterTools(query) {
-      const q = query.toLowerCase().trim();
-      const filtered = allTools.filter(t => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q) || t.category.toLowerCase().includes(q));
-      renderTools(filtered);
+    function filterTools(query = document.getElementById('toolQuery').value) {
+      const category = document.getElementById('toolCategory').value;
+      const safety = document.getElementById('toolSafety').value;
+      const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+      document.getElementById('toolClear').disabled = !(query || category || safety);
+      if (!allTools.length) return;
+      renderTools(allTools.filter(t => {
+        if (category && category !== 'group:' + t.group && category !== 'category:' + t.category) return false;
+        if (safety && safety !== (t.safe ? 'read' : 'confirm')) return false;
+        const text = [t.name, t.description, t.category, t.group].join(' ').toLowerCase();
+        return words.every(word => text.includes(word));
+      }));
+    }
+
+    function clearToolFilters() {
+      for (const id of ['toolQuery','toolCategory','toolSafety']) document.getElementById(id).value = '';
+      filterTools();
+      document.getElementById('toolQuery').focus();
     }
 
     async function fetchLogs() {
@@ -1849,8 +2048,13 @@
       if (currentLogType === 'mcp') text = cachedLogs.mcp_log || '暂无 MCP 宿主日志。';
       else if (currentLogType === 'compile') text = cachedLogs.compile_log || '暂无编译诊断日志。';
       else if (currentLogType === 'error') text = cachedLogs.error_log || '暂无错误记录。';
-      display.textContent = text;
-      display.scrollTop = display.scrollHeight;
+      const q=document.getElementById('logSearch').value.trim().toLowerCase();
+      const lines=String(text).split(/\r?\n/);
+      const hits=q?lines.filter(line=>line.toLowerCase().includes(q)):lines;
+      document.getElementById('logLineCount').textContent=q?'匹配 '+hits.length+' / '+lines.length+' 行':'共 '+lines.length+' 行';
+      const prior=display.scrollTop;
+      display.textContent=hits.length?hits.join('\n'):'未找到匹配的日志行。';
+      display.scrollTop=q?0:document.getElementById('logFollow').checked?display.scrollHeight:prior;
     }
 
     function toggleProjectDropdown(event) {
@@ -2039,7 +2243,7 @@
     async function refreshPlcs(force = false) {
       const btn = document.getElementById('refreshPlcBtn');
       try {
-        if (btn) { btn.textContent = '读取中...'; btn.disabled = true; }
+        if (btn) { btn.setAttribute('aria-busy','true'); btn.disabled = true; }
         const res = await fetch('/api/plcs?refresh=' + (force ? 'true' : 'false'));
         const data = await res.json();
         fetchStatus();
@@ -2047,7 +2251,7 @@
       } catch (err) {
         alert('读取 PLC 失败: ' + err.message);
       } finally {
-        if (btn) { btn.textContent = '🔄 实时读取'; btn.disabled = false; }
+        if (btn) { btn.removeAttribute('aria-busy'); btn.disabled = false; }
       }
     }
 
@@ -2160,5 +2364,9 @@
   <script src="/workspace-forms.js"></script>
   <script src="/navigation-ui.js"></script>
   <script src="/theme.js"></script>
+  <script src="/bridge-shell.js"></script>
+  <script src="/work-pages.js"></script>
+  <script src="/guide-cylinder.js"></script>
+  <script src="/check-panels.js"></script>
 </body>
 </html>

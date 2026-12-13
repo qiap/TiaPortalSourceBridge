@@ -36,7 +36,7 @@ async function test() {
   try {
     const page=f.page, loc=id=>page.locator('#'+id);
     const readyText=(id,text)=>loc(id).getByText(text,{exact:false}).first().waitFor();
-    await page.evaluate(()=>switchTab('simulation'));
+    await page.evaluate(()=>switchTab('simulation'));await page.click('#simSections [aria-controls="graphTestPanel"]');
     await loc('gtRefresh').click();await readyText('gtNotice','尚无快照');
     await loc('gtCapture').click();await loc('gtIndex').waitFor();
     captureError=false;

@@ -1,0 +1,104 @@
+/* Project search: a single result table retains keyboard access and cache evidence in both views. */
+#tab-index #indexLookup {padding:0;overflow:hidden}
+#indexLookup svg {width:16px;height:16px;flex:none}
+#indexLookup .search-bar {position:relative;align-items:center;padding:16px 18px 12px;gap:14px;margin:0}
+#indexLookup .search-bar>svg {position:absolute;left:32px;pointer-events:none;color:var(--text-muted);width:18px;height:18px}
+#tab-index #indexSearchInput {padding-left:40px;min-width:0}
+#indexLookup .ix-mode {display:flex;gap:3px;padding:3px;background:var(--wash);border:1px solid var(--card-border);border-radius:9px}
+#indexLookup .ix-mode .btn {color:var(--text-muted);border:1px solid transparent;background:transparent;min-height:34px;padding:5px 11px}
+#indexLookup .ix-mode .btn[aria-pressed=true] {color:var(--primary);background:var(--card-bg);border-color:var(--card-border);box-shadow:var(--shadow)}
+#indexLookup .filter-pills {padding:0 18px 14px;margin-bottom:0;gap:6px}
+#indexLookup .ix-split {display:grid;grid-template-columns:clamp(320px,30vw,454px) minmax(0,1fr);border-top:1px solid var(--card-border)}
+#indexLookup .ix-tree {display:flex;flex-direction:column;min-width:0;background:var(--card-bg);border-right:1px solid var(--card-border)}
+#indexLookup :is(.ix-tree,.ix-preview) {height:clamp(375px,calc(100dvh - 309px),790px)}
+#indexLookup .ix-browser-bar {display:flex;align-items:center;gap:10px;min-height:45px;padding:8px 16px;background:var(--wash);border-bottom:1px solid var(--card-border)}
+#indexLookup .ix-browser-bar h3 {font-size:14px;margin:0}
+#indexLookup .ix-count {font-size:12px;color:var(--text-muted)}
+#indexLookup #ixExpand {padding:2px 3px;color:var(--primary);background:none;border:none;font-size:12px;min-height:24px;margin-left:auto}
+#indexLookup :is(.ix-copy-note,.ix-info,.ix-status):empty,#indexLookup #indexTableBody:empty::after {display:none}
+#indexLookup :is(.ix-copy-note,.ix-info,.ix-status) {font-size:12px;color:var(--text-muted);padding:8px 15px;margin:0;overflow-wrap:anywhere;line-height:1.55;flex:none}
+#indexLookup .ix-info {color:var(--warning);background:var(--warn-bg)}
+#indexLookup .ix-copy-note {max-height:82px;overflow:auto;background:var(--primary-light);color:var(--primary)}
+#tab-index #indexLookup .index-results {min-height:0;max-height:none;flex:1;overflow:auto;scrollbar-gutter:stable}
+#indexLookup .index-results:has(tbody:empty) {flex:0 0 auto}
+#indexLookup .index-results .data-table th {z-index:1}
+#indexLookup .index-results td {overflow-wrap:anywhere}
+#indexLookup .ix-name {display:flex;align-items:center;gap:7px;min-width:0}
+#indexLookup :is(.ix-link,.ix-copy,.ix-group button) {border:0;background:none;color:var(--ink);text-align:left;font-size:13px;padding:0;outline-offset:-2px}
+#indexLookup .ix-link {flex:1;min-height:31px;color:var(--primary);overflow-wrap:anywhere}
+#indexLookup .ix-copy {font-size:12px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+#indexLookup .ix-copy:hover,#indexLookup .ix-group button:hover {color:var(--primary)}
+#indexLookup .ix-type {font:600 10px/17px "Segoe UI",sans-serif;color:var(--primary);background:var(--primary-light);border-radius:4px;min-width:31px;max-width:47px;white-space:nowrap;overflow:hidden;text-align:center;padding-inline:3px;flex:none;text-overflow:ellipsis}
+#indexLookup .ix-type[data-family="plc.type"] {background:var(--safe-bg);color:var(--success)}
+#indexLookup .ix-type[data-family^="hmi"] {background:var(--warn-bg);color:var(--warning)}
+#indexLookup .ix-state {color:var(--text-muted);font-size:12px;white-space:nowrap}
+#indexLookup .ix-state[data-state=ready] {color:var(--success)}
+#indexLookup .ix-state:is([data-state=unverified],[data-state=stale]) {color:var(--warning)}
+#indexLookup .ix-state[data-state=error] {color:var(--danger)}
+#indexLookup .ix-leaf.is-current td {background:var(--primary-light)}
+#indexLookup .ix-leaf.is-current .ix-link {color:var(--primary);font-weight:600}
+#indexLookup:not(.ix-tabular) .index-results :is(table,tbody,tr,td) {display:block;min-width:0;width:100%}
+#indexLookup:not(.ix-tabular) .index-results tr.ix-leaf {display:grid;grid-template-columns:minmax(0,1fr) 13px 33px;align-items:center}
+#indexLookup:not(.ix-tabular) .index-results :is(thead,.ix-leaf>td:first-child,.ix-leaf>td:nth-child(3),.ix-leaf>td:nth-child(4),.ix-leaf>td:nth-child(5)) {display:none}
+#indexLookup:not(.ix-tabular) .index-results td {border:none;vertical-align:middle;padding:0;height:auto}
+#indexLookup:not(.ix-tabular) .ix-leaf td:nth-child(6) {width:13px;font-size:0}
+#indexLookup:not(.ix-tabular) .ix-leaf td:nth-child(6)::before {display:inline-block;content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+#indexLookup:not(.ix-tabular) .ix-leaf td:last-child {width:33px;line-height:1}
+#indexLookup:not(.ix-tabular) .ix-copy {width:28px;height:29px;font-size:0;justify-content:center;gap:0;color:var(--weak)}
+#indexLookup:not(.ix-tabular) .ix-copy:hover {color:var(--primary)}
+#indexLookup:not(.ix-tabular) .ix-name {padding-left:calc(15px + var(--ix-depth) * 13px)}
+#indexLookup:not(.ix-tabular) .ix-link {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+#indexLookup:not(.ix-tabular) .ix-link:hover {color:var(--primary)}
+#indexLookup .ix-group button {display:flex;align-items:center;gap:6px;width:100%;min-height:33px;font-weight:500;padding:3px 13px 3px calc(12px + var(--ix-depth) * 13px)}
+#indexLookup .ix-group button span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#indexLookup .ix-group small {margin-left:auto;color:var(--text-muted);font-size:11px;font-weight:400;flex:none}
+#indexLookup .ix-group svg:first-child {width:13px;color:var(--weak)}
+#indexLookup .ix-group svg:nth-child(2) {color:var(--primary)}
+#indexLookup .ix-group button[aria-expanded=true] svg:first-child {transform:rotate(90deg)}
+#indexLookup .ix-preview {min-width:0;overflow:auto;padding:18px;overflow-wrap:anywhere}
+#indexLookup .ix-intro {display:flex;align-items:center;justify-content:center;flex-direction:column;min-height:100%;gap:8px;text-align:center;color:var(--text-muted)}
+#indexLookup .ix-intro svg {width:64px;height:64px;border-radius:16px;padding:12px;color:var(--primary);stroke-width:1.35;background:var(--primary-light);margin-bottom:6px}
+#indexLookup .ix-intro h3 {margin:0;color:var(--text);font-size:17px}
+#indexLookup .ix-intro p {margin:0;font-size:13px}
+#indexLookup .ix-intro span {font-size:12px;color:var(--primary);margin-top:5px}
+#indexLookup .ix-meta {border-bottom:1px solid var(--card-border);padding-bottom:10px}
+#indexLookup .ix-meta p {font-size:12px;margin:4px 0;color:var(--text-muted)}
+#indexLookup .ix-meta .ix-index-only {font-size:14px;color:var(--ink);margin-top:18px}
+#indexLookup .ix-object-title {display:flex;justify-content:space-between;align-items:center;gap:8px}
+#indexLookup .ix-object-title h3 {margin:0;font-size:17px}
+#indexLookup .ix-preview .workbench-pane {margin:0;padding:0;box-shadow:none;border:none}
+#indexLookup .ix-preview .form-grid {gap:12px;grid-template-columns:repeat(2,minmax(0,1fr));margin:14px 0 8px}
+#indexLookup .form-grid label {color:var(--text-muted);font-size:12px}
+#indexLookup .form-grid select {font-size:13px;color:var(--text)}
+#indexLookup .workbench-actions {margin:8px 0 12px;gap:8px}
+#indexLookup .workbench-actions .btn {font-size:13px;padding:6px 10px}
+#indexLookup .source-badge {font-size:12px}
+#indexLookup .network-card h4 {margin-top:0}
+#indexLookup .source-code {padding:14px;border-radius:8px;background:var(--wash);font:13px/1.7 var(--font-mono)}
+#indexLookup .advanced-editor summary {color:var(--primary)}
+#indexLookup .ix-preview .workspace-note {font-size:12px}
+#indexLookup .ix-preview #indexDeclarations h3 {margin:14px 0;font-size:15px}
+#indexLookup.ix-tabular .ix-split {display:block}
+#indexLookup.ix-tabular .ix-tree {border:0;height:auto;max-height:50vh}
+#indexLookup.ix-tabular .index-results {flex:1 1 auto}
+#indexLookup.ix-tabular .ix-preview {height:auto;border-top:1px solid var(--card-border)}
+#indexLookup.ix-tabular .ix-type,#indexLookup.ix-tabular .ix-preview:has(.ix-meta[hidden]) {display:none}
+#indexLookup.ix-tabular .index-results td {padding-block:7px}
+@media(max-width:880px){
+  #indexLookup .ix-split {display:block}
+  #indexLookup .ix-tree {height:auto;max-height:42vh;border:0}
+  #tab-index #indexLookup .index-results {flex:1 1 auto}
+  #indexLookup .ix-preview {height:auto;min-height:180px;border-top:1px solid var(--card-border);scroll-margin-top:calc(var(--header-height,72px) + 62px)}
+  #indexLookup .ix-intro {min-height:180px}
+  #indexLookup .filter-pills {gap:5px;padding:0 12px 12px}
+  #tab-index #indexLookup .pill {font-size:12px;padding:5px 8px}
+  #indexLookup .search-bar {padding:12px;gap:7px}
+  #indexLookup .search-bar>svg {left:22px}
+  #indexLookup .ix-mode .btn {padding:5px 8px;font-size:12px}
+}
+@media(max-width:560px) {
+  #indexLookup .ix-mode .btn svg {display:none}
+  #indexLookup .ix-mode .btn {white-space:nowrap}
+  #indexLookup .ix-preview {padding:13px}
+  #tab-index #indexSearchInput {font-size:13px;padding-inline:32px 6px}
+}

@@ -90,6 +90,7 @@ namespace TiaPortalSourceBridge.Mcp
             return list;
         }
 
+        internal Action CheckForeground;
         private IEnumerable<CachedBlockEntry> ScanGroup(string path, bool types)
         {
             OperationMetrics.Count(types ? "type_catalog_scans" : "block_catalog_scans");
@@ -97,6 +98,7 @@ namespace TiaPortalSourceBridge.Mcp
             object group = string.IsNullOrEmpty(path) ? root : ResolveGroup(root, path, false);
             foreach (var entry in types ? Types(group, path) : Blocks(group, path))
             {
+                if (CheckForeground!=null) CheckForeground();
                 string name = Api.GetString(entry.Item2, "Name");
                 yield return new CachedBlockEntry
                 {
@@ -882,6 +884,17 @@ namespace TiaPortalSourceBridge.Mcp
                 ? "新源码对象，无原 XML 备份"
                 : string.Join("; ", backups);
 
+            return GenerateSource(sourceText, normalizedFormat, candidateNames, normalizedGroup, targetGroup,
+                backup, exactGroup, out primaryImported);
+        }
+
+        // Both paths generate from the validated bytes. The file batch already backed up
+        // every target before reaching this point, including SCL blocks as restore XML.
+        private string GenerateSource(string sourceText, string normalizedFormat, List<string> candidateNames,
+            string normalizedGroup, object targetGroup, string backup, bool exactGroup, out object primaryImported)
+        {
+            primaryImported = null;
+            bool isUdt = normalizedFormat == "udt";
             string tempFile = Path.Combine(Path.GetTempPath(), "TiaSourceImport_" + Guid.NewGuid().ToString("N") + "." + normalizedFormat);
             object externalSource = null;
             try

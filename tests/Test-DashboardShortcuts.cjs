@@ -38,10 +38,19 @@ function checkPanelTimer() {
   let selection = {cancelled:false,path:'E:\\工程 A\\设备.als21'};
   const config = {mcpServers:{'tia-portal':{command:'D:\\桥 接\\TiaPortalSourceBridge.exe',args:['mcp-client']}}};
   let second=false, summaryFails=false;
-  const f = await fixture(({route,query}) => {
+  let maintenance={enabled:true,idle_seconds:5,catalog_seconds:30};
+  const f = await fixture(({route,query,body}) => {
     if (route === '/api/project/browse') return selection;
     if (route === '/api/io/ai-skill/status') return {clients:[],mcp_config:config};
-    if (route === '/api/index/summary') return summaryFails?{status:409,json:{error:'目录已变化'}}:{has_index:true,layers:[]};
+    if (route === '/api/io/index-check') {
+      if(body.target_token){
+        assert.deepEqual(body,{project_path:'E:/Fixture.ap17',plc_name:'PLC',target_token:'token',enabled:false,idle_seconds:8,catalog_seconds:65});
+        maintenance=body;
+      }
+      return {status:200,json:{settings:maintenance,status:{state:'complete',pending:2,last_utc:'2026-11-09T11:12:13Z',last_ms:62,message:'索引更新成功',scope:'PLC'}}};
+    }
+    if (route === '/api/index/summary') return summaryFails?{status:409,json:{error:'目录已变化'}}:{has_index:true,layers:[],
+      total_objects:11,ready:4,stale:2,errors:1,unverified:3,catalog_only:1,pending:7};
     if (route === '/api/index/search' && second) return [{kind:'plc.type',name:'OtherType',owner:'PLC',state:'catalog_only'}];
     if (route === '/api/index/search') return [
       {kind:'plc.type',id:'u',content_hash:'h1',name:'Motor',owner:'PLC',group:'Line/A',unit_name:'Unit',state:'ready'},
@@ -76,6 +85,19 @@ function checkPanelTimer() {
     await p.locator('#aiSkillCopy').click();
     assert.deepEqual(JSON.parse(await p.evaluate(()=>window.copied)),config);
     await p.evaluate(()=>{switchTab('index');window.IndexBrowser.search();});
+    await p.locator('#idxCheckTime').getByText(/耗时 62 毫秒/).waitFor();
+    await p.locator('#idxReady').getByText('4',{exact:true}).waitFor();
+    assert.equal(await p.locator('#idxUnverified').textContent(),'3');
+    assert.equal(await p.locator('#idxPending').textContent(),'7');
+    await p.locator('#idxAuto').uncheck();
+    await p.locator('#idxIdle').fill('8');
+    await p.locator('#idxInterval').fill('65');
+    await p.evaluate(()=>fetchStatus(true));
+    assert.equal(await p.locator('#idxInterval').inputValue(),'65','a status refresh preserves edits');
+    await p.locator('#idxSave').click();
+    await p.locator('#idxSettingsNote').getByText(/已保存/).waitFor();
+    assert.equal(await p.locator('#idxCheckState').textContent(),'自动核查已关闭');
+    assert.equal(f.calls.filter(c=>c.route==='/api/action/run').length,0,'viewing and saving settings do not trigger index builds');
     await p.getByRole('button',{name:'Motor',exact:true}).click();
     const pane=p.locator('#indexDeclarations');
     await pane.getByText('X0 : Int',{exact:true}).waitFor();

@@ -15,7 +15,7 @@ const fixture=require('./workbench-fixture.cjs');
     if(route==='/api/io/graph-test/save'){saved=body.plan;return {revision:'1'};}
   });
   try {
-    const page=f.page;await page.evaluate(()=>switchTab('simulation'));
+    const page=f.page;await page.evaluate(()=>switchTab('simulation'));await page.click('#simSections [aria-controls="graphTestPanel"]');
     await page.locator('#gtRefresh').click();await page.locator('#gtStepList').selectOption('2');
     assert.equal(await page.locator('#gtEdges fieldset').count(),0);
     await page.getByRole('button',{name:/使用分支 2/}).click();

@@ -186,6 +186,51 @@ internal static class HmiGuardChecks
         issues.Clear();
         HmiValidation.CheckTagEvidence(new[]{new HmiDocument{kind="tag_tables",name="T",xml=absolute("Bool","%DB1.DBX2.6")}}, existing, issue, warnings, t=>HmiPlcBindingValidation.Check(t,layout));
         Check(issues.Contains("plc_binding_unverified"),"failed resolver evidence remains blocked");
+        string body = "<Member Name='Axes' Datatype='Array[1..2] of Struct'><Member Name='Values' Datatype='Array[0..3] of Real'/><Member Name='Ctrl' Datatype='&quot;Control&quot;'/></Member>";
+        string typeDefinition = "<Document><SW.Types.PlcStruct><AttributeList><Name>Control</Name><Interface><Sections><Section Name='None'><Member Name='Enabled' Datatype='Bool'/></Section></Sections></Interface></AttributeList></SW.Types.PlcStruct></Document>";
+        string complexDb = db.Substring(0, db.IndexOf("<Member")) + body + db.Substring(db.IndexOf("</Section>"));
+        int loads = 0;
+        var complex = HmiPlcBindingValidation.ReadLayout(complexDb, n => { loads++; return typeDefinition; });
+        Check(loads == 1 && complex.Fields.Single(f=>f.Name=="DB.Axes[2].Ctrl.Enabled").Bit == 272, "resolved UDT array stride and per-layout type cache");
+        string arr = Table("Array [0..3] of Real", "DB.Axes[1].Values").Replace("<Length>48", "<Length>16");
+        Func<string,string> validateTag = xml => HmiPlcBindingValidation.Check(HmiValidation.Tags(xml)[0],complex);
+        Check(validateTag(arr)==null && validateTag(arr.Replace("[0..3]","[1..4]"))!=null, "array type includes exact native bounds");
+        Check(validateTag(arr.Replace("<Length>16","<Length>12"))!=null && validateTag(arr.Replace("Axes[1]","Axes[0]"))!=null, "array byte length and enclosing struct index checked");
+        var tags = HmiValidation.TagPaths(arr).ToDictionary(x=>x.Key,x=>x.Value,StringComparer.OrdinalIgnoreCase);
+        Check(HmiValidation.ScreenTagExists(tags,"Barcode[0]") && HmiValidation.ScreenTagExists(tags,"Barcode[3]"), "screen array endpoints resolve");
+        Check(!HmiValidation.ScreenTagExists(tags,"Barcode[-1]") && !HmiValidation.ScreenTagExists(tags,"Barcode[4]") && !HmiValidation.ScreenTagExists(tags,"Barcode[x]"), "screen out-of-range and dynamic references blocked");
+        var scalarPaths = HmiValidation.TagPaths(Table("Int")).ToDictionary(x=>x.Key,x=>x.Value);
+        Check(!HmiValidation.ScreenTagExists(scalarPaths,"Barcode[0]"), "scalar has no index");
+        string ctrl = Table("Control","DB.Axes[2].Ctrl").Replace("</Hmi.Tag.Tag>", "<ObjectList><Hmi.Tag.TagStructureMember><AttributeList><Name>Enabled</Name></AttributeList></Hmi.Tag.TagStructureMember></ObjectList></Hmi.Tag.Tag>");
+        Check(validateTag(ctrl)==null && validateTag(ctrl.Replace("Enabled","Other"))!=null && validateTag(Table("Control","DB.Axes[2].Ctrl"))!=null, "UDT member tree is complete and matches target");
+        string embedded = complexDb.Replace("Datatype='&quot;Control&quot;'/>","Datatype='&quot;Control&quot;'><Sections><Section Name='None'><Member Name='Enabled' Datatype='Bool'/></Section></Sections></Member>");
+        Check(HmiPlcBindingValidation.Check(HmiValidation.Tags(ctrl)[0],HmiPlcBindingValidation.ReadLayout(embedded))==null,"inline PLC UDT evidence");
+        foreach (string candidate in new[] {arr,ctrl})
+        {
+            issues.Clear();
+            HmiValidation.CheckTagEvidence(new[]{new HmiDocument{kind="tag_tables",name="T",xml=candidate}},existing,issue,warnings,t=>HmiPlcBindingValidation.Check(t,complex));
+            Check(issues.Count==0,"previously unseen native type passes with matching live PLC evidence");
+            issues.Clear();
+            HmiValidation.CheckTagEvidence(new[]{new HmiDocument{kind="tag_tables",name="T",xml=candidate}},existing,issue,warnings);
+            Check(issues.Contains("type_unverified"),"previously unseen type blocked without PLC evidence");
+        }
+        issues.Clear();
+        HmiValidation.CheckTagEvidence(new[]{new HmiDocument{kind="tag_tables",name="T",xml=arr.Replace("<HmiDataType><Name>Array [0..3] of Real","<HmiDataType><Name>Array [0..3] of Int")}},existing,issue,warnings,t=>HmiPlcBindingValidation.Check(t,complex));
+        Check(issues.Contains("type_unverified"),"PLC declaration cannot authorize an unrelated HMI type");
+        string chars = db.Replace("Datatype='Real'","Datatype='Array[1..30] of Char'");
+        var charLayout = HmiPlcBindingValidation.ReadLayout(chars);
+        Check(HmiPlcBindingValidation.Check(HmiValidation.Tags(absolute("String","%DB1.DBX4.0"))[0],charLayout).Contains("String"),"Char buffer cannot serve as S7 String");
+        Check(!HmiPlcBindingValidation.AllowsLiveType(HmiValidation.Tags(Table("DInt"))[0]) &&
+            HmiPlcBindingValidation.AllowsLiveType(HmiValidation.Tags(Table("DInt").Replace("<Length>48","<Length>4"))[0]),"new scalar type requires matching native length");
+        string iface = "<Interface><Sections><Section Name='Static'><Member Name='Edit' Datatype='String[30]'/></Section></Sections></Interface>";
+        string idbXml = "<SW.Blocks.InstanceDB><AttributeList><Name>IDB</Name><InstanceOfType>FB</InstanceOfType><InstanceOfName>Press</InstanceOfName>"+iface+"</AttributeList></SW.Blocks.InstanceDB>";
+        string ownerXml = "<SW.Blocks.FB><AttributeList><Name>Press</Name>"+iface+"</AttributeList></SW.Blocks.FB>";
+        string textTag = Table("String","IDB.Edit").Replace("<Length>48","<Length>30").Replace("<HmiDataType><Name>String","<HmiDataType><Name>WString");
+        Func<string,string,string,string> inst = (t,d,f) => HmiPlcBindingValidation.CheckInstanceString(HmiValidation.Tags(t)[0],HmiValidation.Parse(d).DocumentElement,HmiValidation.Parse(f).DocumentElement);
+        Check(inst(textTag,idbXml,ownerXml)==null,"matching live IDB and FB bounded string");
+        Check(inst(textTag,idbXml,ownerXml.Replace("String[30]","String[29]"))!=null && inst(textTag,idbXml.Replace("Press","Other"),ownerXml)!=null,"instance owner and length verified");
+        Check(inst(textTag,idbXml.Replace("String[30]","Array[1..30] of Char"),ownerXml)!=null && inst(textTag.Replace("Symbolic","Absolute"),idbXml,ownerXml)!=null,"reject char array and absolute instance access");
+        Check(inst(textTag,idbXml,ownerXml.Replace("Datatype='String[30]'/>","Datatype='String[30]'><AttributeList><BooleanAttribute Name='ExternalWritable'>false</BooleanAttribute></AttributeList></Member>"))!=null,"protected instance buffer rejected");
         CheckCliManifest();
         CheckAlarmGuard();
         Console.WriteLine("PASS: " + count + " HMI guard checks; no project connection or writes."); return 0;

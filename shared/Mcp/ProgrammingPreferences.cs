@@ -91,7 +91,7 @@ namespace TiaPortalSourceBridge.Mcp
     {
         private string ProgrammingInstructions()
         {
-            const string read="每个新的 PLC 编程任务先用 tia_get_programming_preferences 读取看板最新偏好。";
+            const string read="每个新的 PLC 编程任务先用 tia_get_programming_preferences 读取看板最新偏好。工程读写均优先使用 MCP。V16–V20 本地 XML/SCL 优先用 tia_import_local_files 预检，核对计划后用原签名和操作编号提交。超时先查任务状态及回读，不盲目重放，不静默切换为直接 Openness 或桌面写入。";
             try { return read+ProgrammingPreferences.Read(_configPath).Guidance(); }
             catch(Exception) { return read; }
         }

@@ -66,6 +66,64 @@ internal static class DashboardMcpControlChecks
         public void Dispose(){pipe.Dispose();}
     }
 
+    static void TestMessageFrames()
+    {
+        var utf8=new UTF8Encoding(false);
+        // End the first byte buffer inside a Chinese character; also cover a surrogate pair.
+        string payload=new string('a',65535)+"测试\U0001F4A1";
+        using(var stream=new MemoryStream(utf8.GetBytes(payload+"\n二\n\n末"))) {
+            var lines=new HostRequestQueue.BoundedLines(stream,payload.Length);
+            Check(lines.Next()==payload && lines.Next()=="二" && lines.Next()=="" && lines.Next()=="末" && lines.Next()==null,
+                "UTF-8 code points split between reads, coalesced frames and EOF");
+        }
+        using(var stream=new MemoryStream(utf8.GetBytes(payload+"x\n"))) {
+            try { new HostRequestQueue.BoundedLines(stream,payload.Length).Next(); throw new Exception("overlong message accepted"); }
+            catch(IOException) { count++; }
+        }
+        string name="TiaBridgeFrames-"+Guid.NewGuid().ToString("N");
+        var queue=new HostRequestQueue(name,request=>{
+            if ((string)request["method"]=="notifications/initialized") return null;
+            if ((int)request["id"]==9) Thread.Sleep(750);
+            return "reply:"+request["id"];
+        });
+        var host=new Thread(queue.Run){IsBackground=true};host.Start();
+        try {
+            using(var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous)) {
+                pipe.Connect(3000);
+                var input=new StreamReader(pipe,utf8,false,4096,true);
+                string prefix="{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"probe\":\"";
+                string suffix="\"}\r\n";
+                foreach(int size in new[]{8191,8192,8193,16000,16384,16385,31376,32768,32769,65535,65536,65537,300000,1480000}) {
+                    byte[] request=utf8.GetBytes(prefix+new string('a',size-prefix.Length-suffix.Length)+suffix);
+                    pipe.Write(request,0,request.Length);
+                    // No trailing ping. Each complete frame has to be handled on its own.
+                    var answer=input.ReadLineAsync();
+                    Check(answer.Wait(5000) && answer.Result=="reply:2","standalone pipe frame "+size);
+                }
+            }
+            using(var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous)) {
+                pipe.Connect(3000);
+                var input=new StringReader("{\"method\":\"notifications/initialized\"}\n{\"id\":8,\"method\":\"ping\"}\n{\"id\":9,\"method\":\"ping\"}\n");
+                var output=new StringWriter();
+                var run=Task.Run(()=>PipeClientRelay.Run(pipe,input,output));
+                Check(run.Wait(5000) && output.ToString()=="reply:8"+Environment.NewLine+"reply:9"+Environment.NewLine,
+                    "stdin EOF waits for slow replies and ignores notifications");
+            }
+        } finally {queue.Stop();Check(host.Join(5000),"message fixture exited");}
+        using(var server=LocalPipeHelper.CreateLocalServerPipe(name,65536,true))
+        using(var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous)) {
+            pipe.Connect(3000);server.WaitForConnection();
+            var interrupted=Task.Run(()=>{
+                try { PipeClientRelay.Run(pipe,new StringReader("{\"id\":10,\"method\":\"ping\"}\n"),TextWriter.Null);return false; }
+                catch(IOException) { return true; }
+            });
+            var request=new StreamReader(server).ReadLineAsync();
+            Check(request.Wait(3000) && request.Result.Contains("ping"),"pending call reached host");
+            server.Close();
+            Check(interrupted.Wait(3000) && interrupted.Result,"host disconnect before reply must not report success");
+        }
+    }
+
     static void TestQueue()
     {
         string name="TiaBridgeQueue-"+Guid.NewGuid().ToString("N");
@@ -138,10 +196,43 @@ internal static class DashboardMcpControlChecks
         }
     }
 
+    static void LocalFiles(string root)
+    {
+        string path=Path.Combine(root,"基准.scl");
+        const string code="FUNCTION \"Bench\" : Void\nBEGIN\n// 中文\n#s := 'A  B';\nEND_FUNCTION";
+        File.WriteAllText(path,code,Encoding.UTF8);
+        var item=new Dictionary<string,object>{{"block_name","Bench"},{"group_path","/"},{"file_path",path}};
+        var batch=LocalBlockFile.Load(new object[]{item});
+        Check(batch[0].Text==code && batch[0].IsScl && !batch[0].Create,"UTF8 local file");
+        Check(LocalBlockFile.SameScl(code,code.Replace("\n","\r\n\r\n\t ")),"SCL exported indentation");
+        foreach(string changed in new[]{code.Replace("A  B","A B"),code.Replace("中文","注释"),code.Replace("#s","#v")})
+            Check(!LocalBlockFile.SameScl(code,changed),"SCL content change");
+        Action<object[]> reject=rows=>{
+            try { LocalBlockFile.Load(rows); }
+            catch(ArgumentException){count++;return;}
+            catch(InvalidDataException){count++;return;}
+            throw new Exception("bad local batch accepted");
+        };
+        reject(new object[]{item,item});
+        foreach(string text in new[]{code+"\n"+code,code.Replace("Bench","Wrong"),code+" FUNCTION \"Other\" : Void BEGIN END_FUNCTION"})
+        { File.WriteAllText(path,text); reject(new object[]{item}); }
+        Check(batch[0].Text==code,"no second read of approved data");
+        item["file_path"]="relative.xml";reject(new object[]{item});
+        item["file_path"]=@"\\remote\folder\a.scl";reject(new object[]{item});
+        item["file_path"]=Path.Combine(root,"obj.xml");
+        File.WriteAllText((string)item["file_path"],"<Document><Engineering version='V17'/><SW.Blocks.FC><AttributeList><Name>Bench</Name><Number>1</Number></AttributeList></SW.Blocks.FC></Document>");
+        Check(LocalBlockFile.Load(new object[]{item})[0].Number=="1","XML local file");
+        var flags=new Dictionary<string,object>();
+        Check(!ProjectOperationGuard.IsMutation("tia_import_local_files",flags),"preview default");
+        flags["dry_run"]=false;
+        Check(ProjectOperationGuard.IsMutation("tia_import_local_files",flags),"apply guarded");
+    }
     static void Test(string root)
     {
         string config=Path.Combine(root,"config.json"),other=Path.Combine(root,"different.json");
         Directory.CreateDirectory(root);File.WriteAllText(config,"{}");
+        LocalFiles(root);
+        TestMessageFrames();
         TestQueue();
         TestWorkerShutdown(root,config,false);
         TestWorkerShutdown(root,config,true);

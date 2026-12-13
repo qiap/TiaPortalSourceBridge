@@ -135,23 +135,34 @@ namespace TiaPortalSourceBridge.Mcp
             Monitor.PulseAll(gate);
         }
 
-        private sealed class BoundedLines
+        // Read the bytes that are already available. StreamReader.Read(char[],...) can
+        // wait for another pipe write even though its buffered tail contains '\n'.
+        internal sealed class BoundedLines
         {
-            private readonly TextReader reader;
-            private readonly char[] chunk = new char[8192];
+            private static readonly Encoding Utf8 = new UTF8Encoding(false,true);
+            private readonly Stream input;
+            private readonly int limit;
+            private readonly byte[] bytes = new byte[65536];
+            private readonly Decoder decoder = Utf8.GetDecoder();
+            private readonly char[] chunk = new char[Utf8.GetMaxCharCount(65536)];
             private int next, end;
-            internal BoundedLines(TextReader reader) { this.reader = reader; }
+            internal BoundedLines(Stream input) : this(input,MaxQueuedChars) {}
+            internal BoundedLines(Stream input,int limit) { this.input = input; this.limit = limit; }
             internal string Next()
             {
                 var line = new StringBuilder();
                 while (true) {
                     if (next == end) {
-                        end = reader.Read(chunk,0,chunk.Length); next = 0;
-                        if (end == 0) return line.Length == 0 ? null : line.ToString();
+                        int size = input.Read(bytes,0,bytes.Length);
+                        // Keep incomplete multi-byte code points until the next read.
+                        next = 0;
+                        end = decoder.GetChars(bytes,0,size,chunk,0,size == 0);
+                        if (size == 0) return line.Length == 0 ? null : line.ToString();
+                        if (end == 0) continue;
                     }
                     int newline = Array.IndexOf(chunk,'\n',next,end-next);
                     int count = (newline >= 0 ? newline : end) - next;
-                    if (line.Length > MaxQueuedChars - count) throw new IOException("MCP 消息超过长度限制。");
+                    if (line.Length > limit - count) throw new IOException("MCP 消息超过长度限制。");
                     line.Append(chunk,next,count);
                     next += count;
                     if (newline >= 0) { next++; return line.ToString(); }
@@ -163,35 +174,33 @@ namespace TiaPortalSourceBridge.Mcp
         {
             try {
                 var json = new JavaScriptSerializer { MaxJsonLength = MaxQueuedChars };
-                using (var reader = new StreamReader(client.Pipe,new UTF8Encoding(false),false,65536,true)) {
-                    string line;
-                    var lines = new BoundedLines(reader);
-                    while ((line = lines.Next()) != null) {
-                        if (string.IsNullOrWhiteSpace(line)) continue;
-                        Dictionary<string,object> request = null;
-                        if (line.Length <= MaxQueuedChars) try { request = json.DeserializeObject(line.TrimStart('\uFEFF')) as Dictionary<string,object>; }
-                            catch (ArgumentException) { } catch (InvalidOperationException) { }
-                        object id = Get(request,"id");
-                        var args = Get(request,"params") as Dictionary<string,object>;
-                        string method = Convert.ToString(Get(request,"method")), name = Convert.ToString(Get(args,"name"));
-                        bool snapshot = canReadCache != null && request != null && canReadCache(request);
-                        lock (gate) {
-                            if (closed || client.Closed) return;
-                            if (method == "notifications/cancelled") {
-                                object target = Get(args,"requestId");
-                                var job = queue.FirstOrDefault(j => j.Client == client && target != null && Equals(j.Id,target));
-                                if (job != null) { Remove(job); Reply(client,Error(job.Id,-32800,"请求已在排队阶段取消，尚未执行。")); }
-                                continue;
-                            }
-                            if (client.Outstanding >= MaxOutstanding) return;
-                            client.Outstanding++;
-                            if (request == null) { Reply(client,Error(null,-32700,"无效或过大的 JSON 请求。")); continue; }
-                            if (line.Length > MaxQueuedChars - queuedChars) { Reply(client,Error(id,-32000,"工程请求队列已满，本次请求未执行。")); continue; }
-                            queue.Add(new Job { Client=client, Request=request, Chars=line.Length, Id=id, Background=name=="tia_build_project_index" || name=="tia_list_open_projects",
-                                Cache=snapshot });
-                            queuedChars += line.Length;
-                            Monitor.PulseAll(gate);
+                string line;
+                var lines = new BoundedLines(client.Pipe);
+                while ((line = lines.Next()) != null) {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    Dictionary<string,object> request = null;
+                    if (line.Length <= MaxQueuedChars) try { request = json.DeserializeObject(line.TrimStart('\uFEFF')) as Dictionary<string,object>; }
+                        catch (ArgumentException) { } catch (InvalidOperationException) { }
+                    object id = Get(request,"id");
+                    var args = Get(request,"params") as Dictionary<string,object>;
+                    string method = Convert.ToString(Get(request,"method")), name = Convert.ToString(Get(args,"name"));
+                    bool snapshot = canReadCache != null && request != null && canReadCache(request);
+                    lock (gate) {
+                        if (closed || client.Closed) return;
+                        if (method == "notifications/cancelled") {
+                            object target = Get(args,"requestId");
+                            var job = queue.FirstOrDefault(j => j.Client == client && target != null && Equals(j.Id,target));
+                            if (job != null) { Remove(job); Reply(client,Error(job.Id,-32800,"请求已在排队阶段取消，尚未执行。")); }
+                            continue;
                         }
+                        if (client.Outstanding >= MaxOutstanding) return;
+                        client.Outstanding++;
+                        if (request == null) { Reply(client,Error(null,-32700,"无效或过大的 JSON 请求。")); continue; }
+                        if (line.Length > MaxQueuedChars - queuedChars) { Reply(client,Error(id,-32000,"工程请求队列已满，本次请求未执行。")); continue; }
+                        queue.Add(new Job { Client=client, Request=request, Chars=line.Length, Id=id, Background=name=="tia_build_project_index" || name=="tia_list_open_projects",
+                            Cache=snapshot });
+                        queuedChars += line.Length;
+                        Monitor.PulseAll(gate);
                     }
                 }
             } catch (IOException) { } catch (ObjectDisposedException) { }

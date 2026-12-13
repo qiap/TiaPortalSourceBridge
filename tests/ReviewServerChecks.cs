@@ -189,6 +189,7 @@ internal static class ReviewServerChecks
             Check(Text(Request(server,listener,url,"/api/io/hmi-editor/status","POST",editorRequest,200),"state")=="completed","durable native final result recovered");
             editorRequest["hmi_name"]="Other";Request(server,listener,url,"/api/io/hmi-editor/status","POST",editorRequest,409);
             CheckProgrammingPreferences(listener,server,root,url,targets);
+            CheckIndexMaintenance(listener,server,root,url,targets);
             CheckGraphTest(listener,server,root,url,target,File.ReadAllText(args[1]));
             foreach(string client in AiSkillInstall.Clients) {
                 var dest=AiSkillInstall.Target(client,root,_=>null);
@@ -204,9 +205,79 @@ internal static class ReviewServerChecks
             }
             Request(server,listener,url,"/api/io/ai-skill/install","POST",D("client","../elsewhere","revision",""),409);
             Request(server,listener,url,"/api/io/ai-skill/install","POST",D("client","dsh","revision",""),403,"http://other.invalid");
+            CheckCodexRegistration(root,server,listener,url);
             Check(File.ReadAllText(project)=="fixture"&&!Directory.Exists(Path.Combine(root,"block-backups")),"HTTP tests perform no engineering writes or backups");
             Check(lanes["tia"].actionName=="offline-test-sentinel","existing engineering task untouched");
         }finally{lanes.Remove("tia");listener.Close();}
         Console.WriteLine("PASS: "+count+" source and tag review HTTP checks; no TIA connection");
+    }
+    static void CheckIndexMaintenance(HttpListener listener,WebServer server,string root,string url,ActionTarget signer)
+    {
+        const string api="/api/io/index-check";
+        string path=Path.Combine(root,"索引 + 维护.ap17"),plc="本机 + PLC";
+        File.WriteAllText(path,"fixture");
+        string token=signer.Sign(path,plc);
+        string query=api+"?project_path="+FormQueryValue(path)+"&plc_name="+FormQueryValue(plc)+"&target_token="+FormQueryValue(token);
+        var store=new ProjectIndexStore(path,"V17");
+        var initial=Request(server,listener,url,query,"GET",null,200);
+        var settings=(Dictionary<string,object>)initial["settings"];
+        Check(Equals(settings["enabled"],true)&&Equals(settings["idle_seconds"],5)&&Equals(settings["catalog_seconds"],30),"index maintenance defaults");
+        Check(!Directory.Exists(store.Root),"reading maintenance defaults does not build the index");
+        var body=D("project_path",path,"plc_name",plc,"target_token",token,"enabled",false,"idle_seconds",10,"catalog_seconds",70);
+        Request(server,listener,url,api,"POST",body,403,"http://other.invalid");
+        var invalid=new Dictionary<string,object>(body);invalid["plc_name"]="wrong";
+        Request(server,listener,url,api,"POST",invalid,409);
+        foreach(var item in D("enabled","true","idle_seconds",0,"catalog_seconds",86401)) {
+            invalid=new Dictionary<string,object>(body);invalid[item.Key]=item.Value;
+            Request(server,listener,url,api,"POST",invalid,400);
+        }
+        Check(!Directory.Exists(store.Root),"rejected requests leave no files");
+        Request(server,listener,url,api,"POST",body,200);
+        var saved=store.ReadSettings();
+        Check(!saved.enabled&&saved.idle_seconds==10&&saved.catalog_seconds==70,"worker reads per-project settings");
+        var other=new ProjectIndexStore(Path.Combine(root,"Fixture.ap17"),"V17");
+        Check(other.ReadSettings().enabled,"another project's settings are unaffected");
+        store.SaveCheckStatus(new IndexCheckStatus{state="complete",pending=3,last_ms=17.5,last_utc=DateTime.UtcNow.ToString("o"),message="模拟核对",scope="PLC"});
+        var status=(Dictionary<string,object>)Request(server,listener,url,query,"GET",null,200)["status"];
+        Check(Text(status,"message")=="模拟核对" && Equals(status["pending"],3) && Convert.ToDouble(status["last_ms"])==17.5,"dashboard reports worker result");
+        Check(!store.Exists,"settings and worker status do not start an index build");
+    }
+    static void CheckCodexRegistration(string root,WebServer server,HttpListener listener,string url)
+    {
+        string api="/api/io/ai-skill/register-mcp",home=Path.Combine(root,"模拟 Codex 配置");
+        string prior=Environment.GetEnvironmentVariable("CODEX_HOME");
+        try {
+            Environment.SetEnvironmentVariable("CODEX_HOME",home);
+            var row=AiSkillInstall.Target("codex",root,Environment.GetEnvironmentVariable);
+            var status=CodexMcpRegistration.Inspect(row);
+            Check(status.state=="missing"&&!Directory.Exists(home),"status is read-only");
+            var request=D("client","codex","revision",status.revision);
+            Request(server,listener,url,api,"POST",request,403,"http://other.invalid");
+            Request(server,listener,url,api,"GET",null,405);
+            Request(server,listener,url,api,"POST",D("client","dsh","revision","missing"),409);
+            Request(server,listener,url,api,"POST",D("client","codex","revision","missing","path","elsewhere"),409);
+            Check(!Directory.Exists(home),"rejected requests do not touch config");
+            var first=Request(server,listener,url,api,"POST",request,200);
+            string cfg=Path.Combine(home,"config.toml");
+            string added=File.ReadAllText(cfg);
+            Check(Text(first,"state")=="registered"&&added.Contains("tool_timeout_sec = 620")&&added.Contains("mcp-client")&&added.Contains("ReviewServerChecks.exe"),"adds fixed stdio command");
+            Request(server,listener,url,api,"POST",request,200);
+            Check(File.ReadAllText(cfg)==added,"repeat registration is idempotent");
+            string baseline="[projects.'E:\\设备\\test']\r\ntrust_level = 'trusted'\r\n[mcp_servers.other]\r\ncommand = 'user-provided'";
+            File.WriteAllText(cfg,baseline,new UTF8Encoding(true));
+            var bytes=File.ReadAllBytes(cfg);
+            Request(server,listener,url,api,"POST",request,409);
+            Check(File.ReadAllBytes(cfg).SequenceEqual(bytes),"stale revision is rejected");
+            request["revision"]=CodexMcpRegistration.Inspect(row).revision;
+            var done=Request(server,listener,url,api,"POST",request,200);
+            Check(File.ReadAllBytes(Text(done,"backup")).SequenceEqual(bytes) && File.ReadAllBytes(cfg).Take(bytes.Length).SequenceEqual(bytes),"byte-exact backup and unchanged prefix");
+            foreach(var custom in new[]{"[mcp_servers.'tia-portal']\ncommand = 'user-provided'",added+"enabled = false\n","mcp_servers.tia-portal.command = 'elsewhere'","[mcp_servers]\ntia-portal = { command = 'something' }"}) {
+                File.WriteAllText(cfg,custom);
+                var conflict=CodexMcpRegistration.Inspect(row);
+                Check(conflict.state=="conflict","detect custom config");
+                Request(server,listener,url,api,"POST",D("client","codex","revision",conflict.revision),409);
+                Check(File.ReadAllText(cfg)==custom,"custom configuration untouched");
+            }
+        } finally {Environment.SetEnvironmentVariable("CODEX_HOME",prior);}
     }
 }

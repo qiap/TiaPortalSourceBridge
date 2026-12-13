@@ -33,18 +33,18 @@ Windows 上从同一个看板或 MCP 入口操作 TIA Portal V16–V21 工程。
 
 普通用户无需下载源码或自行编译，选择一种方式即可：
 
-v4.16.0 同时提供 Windows 便携 ZIP 与 EXE 安装包。
+v4.17.0 更新了看板布局和桌面图标，支持在看板注册 Codex MCP。V16–V20 新增本地 XML / SCL 批量导入。
 
-v4.16.0 按工程版本选择 Openness API，支持 V16–V21。V17、V18、V21 做过原生 API 实测，其中 V17 实际发现了打开的工程。各版测试深度见下方[版本兼容性](#版本兼容性)。
+工具按工程版本选择 Openness API，支持 V16–V21。v4.16.0 在 V17、V18、V21 上完成了原生 API 检查。各版测试深度见下方[版本兼容性](#版本兼容性)。
 
 | 方式 | 下载 | 使用方法 |
 | --- | --- | --- |
-| ZIP 免安装版 | [下载 v4.16.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.16.0/TiaPortalSourceBridge-4.16.0-Portable.zip) | 完整解压后双击 `WebDashboard.cmd` 或 `LaunchWeb.vbs` |
-| EXE 安装版 | [下载 v4.16.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.16.0/TiaPortalSourceBridge-4.16.0-Setup.exe) | 运行安装程序，通过桌面或开始菜单打开 |
+| ZIP 免安装版 | [下载 v4.17.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.0/TiaPortalSourceBridge-4.17.0-Portable.zip) | 完整解压后双击 `WebDashboard.cmd` 或 `LaunchWeb.vbs` |
+| EXE 安装版 | [下载 v4.17.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.0/TiaPortalSourceBridge-4.17.0-Setup.exe) | 运行安装程序，通过桌面或开始菜单打开 |
 
 两种方式均包含 V16–V20 共用引擎和 V21 独立引擎、默认配置和运行模板。先在 TIA Portal 中打开工程，再在看板选择工程和 PLC；目标电脑需满足下面的运行环境要求。
 
-[全部版本与发布说明](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.16.0 版本说明](docs/Release-4.16.0.md) · [ZIP / EXE 的 SHA-256](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.16.0/SHA256SUMS.txt)。
+[全部版本与发布说明](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.17.0 版本说明](docs/Release-4.17.0.md) · [ZIP / EXE 的 SHA-256](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.0/SHA256SUMS.txt)。
 
 GitHub 的 **Code → Download ZIP** 和 Release 中自动生成的 **Source code** 是源码压缩包；需要解压即用，请选择上面的 **Portable.zip**。EXE 安装包目前未做代码签名。
 
@@ -277,6 +277,26 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-All.ps1 -NoTrust
 多工程场景中，调用应明确传入 `project_path`。推荐先获取工程树或任务上下文，再读取和修改相关对象，避免反复导出整个工程。连接管理详见 [MULTI_PROJECT.md](MULTI_PROJECT.md)。
 
 ## AI Skill
+
+**Codex 本机连接**　打开看板 → MCP 工具字典 → 安装 AI 技能和连接 MCP → Codex。点击“注册 Codex MCP”，再安装或更新操作指引。已有配置会备份，同名自定义配置保留。保持看板运行，重新启动 Codex 后用 `codex mcp get tia-portal` 核对连接，再用工具列表确认 `tia_import_local_files` 可见。若注册后移动了程序目录，请核对启动路径。
+
+**本机文件写入**　V16–V20 可用 `tia_import_local_files` 在桥接服务所在电脑上导入 UTF-8 编码的 XML 或 SCL，最多 50 个块、合计 32 MiB。仅接受本地固定磁盘绝对路径，不接受网络路径、链接或重解析点。每个文件对应一个完整程序块。按依赖顺序排列，先写被调用块。先预检，以下示例使用虚构工程。
+
+```json
+{
+  "project_path": "D:/Bench/Bench.ap17",
+  "plc_name": "PLC_1",
+  "items": [
+    {"file_path":"D:/Stage/Compute.scl","block_name":"Compute","group_path":"/"},
+    {"file_path":"D:/Stage/Control.xml","block_name":"Control","group_path":"Auto"}
+  ],
+  "dry_run": true
+}
+```
+
+预检后核对返回的 `plan`。提交时保持工程、PLC、文件、清单和顺序不变，带回 `bridge_operation_id` 和 `expected_signature`，并设置 `dry_run=false`、`confirm=true`。仅在明确新建时给单项加 `create_new=true`，目标组须已存在。SCL 支持 FC、FB 和 OB。XML 支持普通程序块。已有块写入前全部生成可恢复的 XML 备份，随后按序导入、统一编译 PLC 并回读。SCL 比较忽略空行和行首尾的空格及制表符。
+
+检查 `batch.ok`、`batch.items[].verification`、`batch.journal` 及 `timings_ms`。导入失败可能已写入部分块。中断后先按编号核对 `block-backups/batch-operation-<编号>/result.json` 和工程回读，不自动重放、保存或下载。V21 继续使用该版本的事务导入工具。
 
 仓库提供 [tia-portal Skill](skills/tia-portal/SKILL.md)，指导 AI 使用现有 MCP 工具完成工程选择、索引检索、源码修改、备份与验证。Skill 不替代运行程序或 MCP 连接，也不会自动授予工程写入权限。
 

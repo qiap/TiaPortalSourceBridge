@@ -136,6 +136,41 @@ namespace TiaPortalSourceBridge.Web
         {
             while (!string.IsNullOrEmpty(path)) { yield return path; int split = path.LastIndexOf('/'); path = split < 0 ? "" : path.Substring(0,split); }
         }
+        private void HandleIndexCheck(HttpListenerContext context)
+        {
+            var req=context.Request;var res=context.Response;
+            res.Headers["Cache-Control"]="no-store";
+            bool write=req.HttpMethod=="POST";
+            if(!write && req.HttpMethod!="GET"){SendJson(res,405,new{error="请使用 GET 或 POST。"});return;}
+            try {
+                Dictionary<string,object> args=null;
+                if(write) {
+                    if(req.ContentLength64<0 || req.ContentLength64>8192){SendJson(res,413,new{error="设置内容过长。"});return;}
+                    if(!(req.ContentType??"").StartsWith("application/json",StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException("请提交 JSON 格式的索引设置。");
+                    args=RequestJson().Deserialize<Dictionary<string,object>>(ReadBody(req));
+                    if(args==null)throw new ArgumentException("缺少索引设置。");
+                }
+                Func<string,string> value=key=>write?Text(args,key):GetQueryParam(req,key);
+                string project=value("project_path"),plc=value("plc_name");
+                if(!File.Exists(project) || !actionTargets.Verify(project,plc,value("target_token")))
+                    throw new InvalidOperationException("工程目标无效，请刷新后重试。");
+                var store=new ProjectIndexStore(project,PortalVersions.FromProjectPath(project));
+                if(write)store.SaveSettings(IndexMaintenanceSettings.Parse(args));
+                string warning="";
+                IndexMaintenanceSettings settings;
+                try {settings=store.ReadSettings();}
+                catch(Exception ex) {
+                    if(write)throw;
+                    settings=new IndexMaintenanceSettings{enabled=false};
+                    warning="索引设置读取失败，已显示停用的默认值。"+ex.Message;
+                }
+                IndexCheckStatus status;
+                try {status=store.ReadCheckStatus();}
+                catch(Exception ex){status=new IndexCheckStatus {state="failed",pending=-1,message="核查记录读取失败。"+ex.Message};}
+                SendJson(res,200,new{settings,status,warning});
+            } catch(Exception ex){SendJson(res,ex is ArgumentException?400:409,new{error=ex.Message});}
+        }
         private bool HandleIo(HttpListenerContext context, string path)
         {
             if (!path.StartsWith("/api/io/", StringComparison.Ordinal)) return false;
@@ -145,6 +180,7 @@ namespace TiaPortalSourceBridge.Web
             if (!IsDashboardOrigin(request)) {
                 SendJson(response, 403, new { error = "仅允许本地看板访问" }); return true;
             }
+            if(path=="/api/io/index-check"){HandleIndexCheck(context);return true;}
             if (HandleAiSkill(context, path) || HandleProgrammingPreferences(context,path)) return true;
             if (HandleGraphTest(context, path) || HandleWorkbench(context, path) || HandleHmiEditor(context, path) || HandleTaskCatalog(context, path) || HandleHmiCompanion(context, path) || HandlePeripheral(context, path) || HandleSourceWrite(context, path) || HandleOnlineMonitor(context, path) || HandleSourceReview(context, path) || HandleTagReview(context, path) || HandleIoReconcile(context, path) || HandleAudit(context, path) || HandleCylinderHistory(context, path) || HandleCylinderRecovery(context, path) || HandleCylinderTemplates(context, path) || HandleCylinderBatchPreview(context, path) || HandleCylinderApply(context, path)) return true;
             if (path == "/api/io/read" && request.HttpMethod == "POST") {

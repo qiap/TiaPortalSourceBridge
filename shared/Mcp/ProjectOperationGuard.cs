@@ -209,6 +209,8 @@ namespace TiaPortalSourceBridge.Mcp
         internal static bool IsMutation(string name, Dictionary<string, object> args)
         {
             object dry;
+            if (name == "tia_import_local_files")
+                return args.TryGetValue("dry_run", out dry) && !Equals(dry, true);
             if (name == "tia_simulation_download") {
                 // Classic defaults to a preview. V21 accepts a confirmed download without dry_run.
                 // A missing confirmation with no explicit write cannot start either download.

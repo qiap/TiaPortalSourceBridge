@@ -36,15 +36,25 @@ namespace TiaPortalSourceBridge.Mcp
             foreach (XmlNode member in node.SelectNodes("ObjectList/Hmi.Tag.TagStructureMember"))
                 foreach (var entry in MemberPaths(member, path + "." + Value(member, "AttributeList/Name"))) yield return entry;
         }
+        internal static bool ScreenTagExists(IDictionary<string, XmlNode> paths, string name)
+        {
+            if (paths.ContainsKey(name)) return true;
+            var index = System.Text.RegularExpressions.Regex.Match(name, @"^(.+)\[(-?\d+)\]$");
+            XmlNode node; int value, lo, hi; string element;
+            if (!index.Success || !int.TryParse(index.Groups[2].Value, out value) || !paths.TryGetValue(index.Groups[1].Value, out node))
+                return false;
+            return HmiPlcBindingValidation.ArrayBounds(Value(node, "LinkList/HmiDataType/Name"), out lo, out hi, out element)
+                && lo <= value && value <= hi;
+        }
         internal static string Binding(XmlNode tag)
         { return Value(tag, "AttributeList/AddressAccessMode") + "|" + Value(tag, "LinkList/Connection/Name") + "|" + Value(tag, "LinkList/ControllerTag/Name") + "|" + Value(tag, "AttributeList/LogicalAddress"); }
         internal static string TypePair(XmlNode tag)
         { return Value(tag, "LinkList/DataType/Name") + "|" + Value(tag, "LinkList/HmiDataType/Name"); }
         private static string BindingEvidence(XmlNode tag)
         {
-            var parts = new List<string> { Binding(tag), TypePair(tag) };
+            var parts = new List<string> { Binding(tag), TypePair(tag), Value(tag, "AttributeList/Length") };
             foreach (var entry in MemberPaths(tag, "").Skip(1))
-            { parts.Add(entry.Key); parts.Add(Binding(entry.Value)); parts.Add(TypePair(entry.Value)); }
+            { parts.Add(entry.Key); parts.Add(Binding(entry.Value)); parts.Add(TypePair(entry.Value)); parts.Add(Value(entry.Value, "AttributeList/Length")); }
             return string.Join("", parts.Select(p => p.Length + ":" + p));
         }
         internal static List<string> Validate(string xml)
@@ -96,12 +106,16 @@ namespace TiaPortalSourceBridge.Mcp
             foreach (var d in documents.Where(d => d.kind == "tag_tables")) foreach (var tag in Tags(d.xml))
             {
                 string name = Value(tag, "AttributeList/Name");
-                if (!types.Contains(TypePair(tag))) issue("type_unverified", name, "目标 HMI 的当前导出未证明此类型组合受支持；不能将 PLC 类型名直接作为 HMI 类型名，也不能省略类型重试。");
-                if (Value(tag, "LinkList/Connection/Name").Length > 0 && !bindings.Contains(BindingEvidence(tag)))
+                bool witnessed = types.Contains(TypePair(tag));
+                bool liveEvidence = false;
+                if (Value(tag, "LinkList/Connection/Name").Length > 0 && (!bindings.Contains(BindingEvidence(tag)) || !witnessed))
                 {
                     string error = resolveBinding == null ? "未提供可核验的 PLC 连接对应关系。" : resolveBinding(tag);
-                    if (!string.IsNullOrEmpty(error)) issue("plc_binding_unverified", name, error);
+                    liveEvidence = error == null;
+                    if (!liveEvidence) issue("plc_binding_unverified", name, error);
                 }
+                if (!witnessed && !(liveEvidence && HmiPlcBindingValidation.AllowsLiveType(tag)))
+                    issue("type_unverified", name, "目标 HMI 无此类型组合，或 PLC 实读未能证明类型与成员布局。");
             }
             if (oldTags.Any(t => Value(t, "LinkList/Connection/Name").Length > 0))
                 warnings.Add("保留的既有 PLC 绑定仅与当前 HMI 导出核对；不证明 PLC 端符号仍存在或运行时通信正常。");

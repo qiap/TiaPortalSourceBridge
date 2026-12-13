@@ -55,6 +55,7 @@ $payloadDocs = Join-Path $payload 'docs'
 New-Item -ItemType Directory -Force $payloadDocs | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'docs\Stability-4.16.0.md') -Destination $payloadDocs
 Copy-Item -LiteralPath (Join-Path $root 'docs\Incremental-4.16.0.md') -Destination $payloadDocs
+if ($Version -ne '4.16.0') { Copy-Item -LiteralPath (Join-Path $root 'docs\Release-4.16.0.md') -Destination $payloadDocs }
 Copy-Item -LiteralPath (Join-Path $root 'docs\HMI-Page-Editor.md') -Destination $payloadDocs
 Copy-Item -LiteralPath (Join-Path $root "docs\Release-$Version.md") -Destination $payloadDocs
 Copy-Item -LiteralPath (Join-Path $root 'installer\INSTALL.txt') -Destination $payload
@@ -117,7 +118,7 @@ New-Item -ItemType Directory -Force $thirdParty | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'online-helper') -Destination (Join-Path $thirdParty 'S7OnlineWorker') -Recurse
 $mutable = @('config.json','mcp-config.json','mcp-config-v21.json')
 $lines = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
-    $_.Name -notin $mutable -and $_.Extension -in @('.exe','.dll','.xml','.js','.json','.css','.html','.ps1','.bat','.vbs','.cmd')
+    $_.Name -notin $mutable -and $_.Extension -in @('.exe','.dll','.xml','.js','.json','.css','.html','.ico','.png','.ps1','.bat','.vbs','.cmd')
 } | Sort-Object FullName | ForEach-Object {
     $relative = $_.FullName.Substring($payloadPath.Length).Replace('\','/')
     (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + '  ' + $relative

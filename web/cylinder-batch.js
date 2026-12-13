@@ -86,10 +86,17 @@
       controls.forEach(control=>control.dispatchEvent(new Event(control.tagName==='SELECT'?'change':'input',{bubbles:true})));
       if(el('cyDisplayName'))el('cyDisplayName').dispatchEvent(new Event('input',{bubbles:true}));
       render();
-    } catch(error) {notice='未加入：'+error.message;sync();}
+      if(el('cyStatus'))el('cyStatus').textContent='请核对清单中的机构及点位。';
+    } catch(error) {
+      // A single-item draft may have been rendered before the queue rejected it.
+      // It is not a preview of the batch that would be submitted.
+      if(el('cyResult'))el('cyResult').hidden=true;
+      if(el('cyStatus'))el('cyStatus').textContent='当前行未加入清单，请核对清单中的提示。';
+      notice='未加入：'+error.message;sync();
+    }
   }
   el('cyBatchAdd').onclick=add;
-  el('cyBatchClear').onclick=()=>{if(busy())return;rows=[];common=null;origin='';invalid=false;notice='清单已清空，尚未写入。';if(el('cyResult'))el('cyResult').hidden=true;render();};
+  el('cyBatchClear').onclick=()=>{if(busy())return;rows=[];common=null;origin='';invalid=false;notice='清单已清空，尚未写入。';if(el('cyResult'))el('cyResult').hidden=true;if(el('cyStatus'))el('cyStatus').textContent=notice;render();};
   window.cylinderApplyRequest=()=>{
     if(busy())return null;
     if(!rows.length)return singleRequest();
@@ -100,6 +107,7 @@
     if(busy() || previewBusy)return;
     if(!rows.length)return singlePreview?.();
     const request=window.cylinderApplyRequest();if(!request)return;
+    if(el('cyResult'))el('cyResult').hidden=true;
     const ticket=stable(request);previewBusy=true;notice='正在检查批量方案，尚未写入…';sync();
     try {
       const response=await fetch('/api/io/cylinder-batch-preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request)});
@@ -114,6 +122,7 @@
       el('cyDiff').replaceChildren(table);el('cyCode').textContent='';
       el('cyWarnings').textContent='批量方案检查通过：'+rows.length+' 个气缸，将更新 '+summary.blocks+' 个程序块。\n'+(summary.note||'');el('cyResult').hidden=false;
       notice='批量方案检查通过，尚未写入。请核对下面的全部点位，再点击批量生成并写入。';
+      if(el('cyStatus'))el('cyStatus').textContent=notice;
     } catch(error) {current();if(!invalid && rows.length && stable(window.cylinderApplyRequest())===ticket)notice='批量方案未通过：'+error.message;}
     finally {previewBusy=false;if(notice==='正在检查批量方案，尚未写入…')notice='清单已变化，请重新预览。';sync();}
   };

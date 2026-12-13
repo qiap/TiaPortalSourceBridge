@@ -18,7 +18,8 @@
   const state=()=>window.cylinderIoState?.()||{id:'',target:{},busy:false};
   const normalized=value=>String(value||'').replace(/\\/g,'/').toLowerCase();
   const sameTarget=(a,b)=>!!a&&!!b&&normalized(a.project_path)===normalized(b.project_path)&&a.plc_name===b.plc_name;
-  const sameContext=(a,s)=>!!a&&a.id===s.id&&sameTarget(a.target,s.target);
+  const sameScope=(a,b)=>sameTarget(a,b)&&a.target_token===b.target_token;
+  const sameContext=(a,s)=>!!a&&a.id===s.id&&sameScope(a.target,s.target);
   const copyContext=s=>({id:s.id,target:{...s.target}});
   const blocking=s=>s.busy||!!window.cylinderApplying||!!window.cylinderRecoveryPending;
   const message=value=>el('auditStatus').textContent=value;
@@ -29,7 +30,7 @@
   function sync() {
     const s=state();
     el('auditTarget').textContent=[s.target.project_path,s.target.plc_name].filter(Boolean).join(' · ')||'请先选择工程与 PLC。';
-    if(busy && pending && (!sameTarget(pending.target,s.target)||(phase==='scan'&&pending.id!==s.id))) {
+    if(busy && pending && (!sameScope(pending.target,s.target)||(phase==='scan'&&pending.id!==s.id))) {
       sequence++;busy=false;phase='';pending=null;
       message('目标或源码快照已变化，已停止接收旧体检结果。请检查当前工程的快照。');
     }
@@ -58,7 +59,7 @@
       await window.ioRead(mode);
       if(ticket!==sequence)return;
       const fresh=state();
-      if(!sameTarget(selected,fresh.target))throw new Error('读取期间工程或 PLC 已切换，请重新读取。');
+      if(!sameScope(selected,fresh.target))throw new Error('读取期间工程或 PLC 已切换，请重新读取。');
       if(!fresh.id||fresh.busy)throw new Error(el('ioMessage')?.textContent||'没有获得可用的源码快照。');
       if(fresh.id===previousSnapshot)throw new Error('没有获得新的源码快照；未使用原有快照开始体检。'+(el('ioMessage')?.textContent||''));
       busy=false;phase='';pending=null;await run();
@@ -81,6 +82,9 @@
         if(job.state==='completed') {
           const result=job.result;
           if(!result||!Array.isArray(result.findings)||!sameTarget(result,selected.target))throw new Error('报告缺失或工程身份不一致。');
+          if(!sameContext(reportContext,selected)){
+            el('auditSearch').value='';el('auditSeverity').value='all';el('auditRule').value='all';
+          }
           report=result;reportContext=selected;jobId=started.id;page=1;
           renderReport();message('体检完成。请结合定位证据核对结果；本次未修改工程。');break;
         }
@@ -107,24 +111,51 @@
     el('auditLimitList').replaceChildren(...uniqueNotes.map(note=>text('li',note)));
     el('auditLimitsSummary').textContent='检查范围与未覆盖项 · '+uniqueNotes.length+' 条说明（点击查看）';
     el('auditLimits').open=false;
-    const counts=report.findings.reduce((a,f)=>(a[f.severity]=(a[f.severity]||0)+1,a),{});
+    const counts=report.findings.reduce((a,f)=>(a[f.severity]=(a[f.severity]||0)+1,a),Object.create(null));
+    if(el('auditMetrics')){
+      const values={all:report.findings.length,warning:counts.warning||0,info:counts.info||0,
+        blocks:(coverage.blocks_parsed??'—')+' / '+(coverage.blocks_total??'—')};
+      for(const b of el('auditMetrics').children)b.querySelector('strong').textContent=values[b.dataset.level];
+      el('auditScopeDetail').open=false;
+      el('auditGuide').hidden=true;
+    }
     el('auditSummary').textContent='共 '+report.findings.length+' 项发现 · 待核对 '+(counts.warning||0)+' 项 · 提示 '+(counts.info||0)+' 项';
     renderFindings();prepareGraph();showView('findings');sync();
   }
   function renderFindings() {
     if(!report)return;
     const query=el('auditSearch').value.trim().toLocaleLowerCase(),level=el('auditSeverity').value,rule=el('auditRule').value;
+    for(const b of el('auditMetrics')?.children||[])if(b.dataset.level!=='blocks')b.setAttribute('aria-pressed',String(level===b.dataset.level));
+    if(el('auditResetFilters'))el('auditResetFilters').disabled=!query&&rule==='all'&&level==='all';
     const filtered=report.findings.filter(f=>(level==='all'||f.severity===level)&&(rule==='all'||f.rule===rule)&&(!query||JSON.stringify(f).toLocaleLowerCase().includes(query)||(f.locations||[]).some(l=>String(l.statement||'').toLocaleLowerCase().includes(query))));
     const pages=Math.max(1,Math.ceil(filtered.length/pageSize));page=Math.max(1,Math.min(page,pages));
     el('auditFilterSummary').textContent='当前筛选 '+filtered.length+' / 全部 '+report.findings.length+' 项';
     el('auditPage').textContent='第 '+page+' / '+pages+' 页';el('auditPrev').disabled=page<=1;el('auditNext').disabled=page>=pages;
     const nodes=filtered.slice((page-1)*pageSize,page*pageSize).map(f=>{
-      const card=document.createElement('article');card.className='audit-finding';
+      const card=document.createElement('article');card.className='audit-finding';card.dataset.severity=f.severity;
       const heading=text('h4',''),badge=text('span',severity[f.severity]||f.severity,'badge '+(f.severity==='warning'?'badge-amber':'badge-blue'));
       heading.append(badge,text('span',f.title||rules[f.rule]||'检查结果'));card.append(heading);
       card.append(text('p',[rules[f.rule]||f.rule,f.subject].filter(Boolean).join(' · ')),text('p',f.explanation));
       if(f.suggestion)card.append(text('p','建议：'+f.suggestion));
       const detail=document.createElement('details'),locations=Array.isArray(f.locations)?f.locations:[];
+      const first=locations[0];
+      if(first){
+        const position=[first.unit,first.group,first.block,first.network?'网络 '+first.network:'',first.location,
+          sourcePosition(first),first.symbol,first.address].filter(Boolean).join(' / ');
+        if(position){
+          const lead=text('div',position,'audit-location');
+          if(window.BridgeUI?.copyText){
+            const copy=text('button','复制定位','btn btn-sm');copy.type='button';
+            copy.onclick=async()=>{
+              try{await window.BridgeUI.copyText(position);copy.textContent='已复制';}
+              catch{copy.textContent='请手动复制';}
+              setTimeout(()=>copy.textContent='复制定位',1800);
+            };
+            lead.append(copy);
+          }
+          heading.after(lead);
+        }
+      }
       detail.append(text('summary','查看 '+locations.length+' 条定位证据'+(f.confidence==='confirmed'?' · 现象已确认':f.confidence==='review'?' · 需结合上下文判断':'')));
       const wrapper=document.createElement('div');wrapper.className='audit-evidence';const table=document.createElement('table');table.className='execution-table';
       const hasStatements=locations.some(l=>l.statement),head=table.createTHead().insertRow();
@@ -138,6 +169,7 @@
       wrapper.append(table);detail.append(wrapper);card.append(detail);return card;
     });
     el('auditFindings').replaceChildren(...nodes);
+    el('auditFindings').scrollTop=0;
     if(!filtered.length)el('auditFindings').append(text('p',report.findings.length?'没有符合当前筛选的结果。':'在当前覆盖范围内未发现所检查的现象；请查看未覆盖项，不能据此认定程序安全。'));
   }
   function showView(view) {
