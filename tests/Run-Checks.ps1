@@ -12,6 +12,17 @@ if (-not $MainExecutable -or -not $V21Executable) {
     $MainExecutable = Join-Path $stage 'main\TiaPortalSourceBridge.exe'
     $V21Executable = Join-Path $stage 'v21\TiaPortalSourceBridge.exe'
 }
+# Clean CI and Build-All use sibling build folders. Unlike an installer payload, these
+# lack the V21 files required by the combined dashboard and tools/list.
+$mainDir = Split-Path -Parent $MainExecutable
+$stagingRoot = Split-Path -Parent $mainDir
+if ((Split-Path -Leaf $mainDir) -eq 'main' -and
+    (Split-Path -Parent $V21Executable) -eq (Join-Path $stagingRoot 'v21') -and
+    ($stagingRoot -eq (Join-Path $root '.work\regression-build') -or
+     ((Split-Path -Parent $stagingRoot) -eq (Join-Path $root 'build-support') -and (Split-Path -Leaf $stagingRoot) -match '^merged-[a-f0-9]{32}$'))) {
+    & python (Join-Path $PSScriptRoot 'Prepare-TestEngines.py') $stagingRoot
+    if ($LASTEXITCODE -ne 0) { throw 'Combined test engine catalog creation failed' }
+}
 # Shared components must never acquire a second independently maintained copy.
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-BuildAssets.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Repeated build asset checks failed' }
