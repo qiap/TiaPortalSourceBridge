@@ -164,14 +164,8 @@
       .appendChild(document.getElementById('executionJournal'));
     return refresh();
   };
-  document.addEventListener('visibilitychange', refresh);
-  // Active work keeps its one-second cadence. Idle tabs and offline pages poll less often.
-  let nextPoll = 0;
-  refresh(); setInterval(() => {
-    if (Date.now() < nextPoll || document.hidden) return;
-    nextPoll = Date.now() + (error ? 10000 : tasks.some(active) ? 1000 : 5000);
-    refresh();
-  }, 1000);
+  refresh();
+  window.addEventListener('bridge-dashboard-refresh', refresh);
 })();
 
 /* Durable engineering history is separate from the rotating diagnostic log. */
@@ -388,9 +382,9 @@
   if(pending){if(el('cylinderHistory'))el('cylinderHistory').open=true;rememberPending();notice('正在恢复上次处理任务的进度…');pollPending();}
   else {try{const id=localStorage.getItem(selectedKey);if(id)openJob(id,false);}catch(_){} }
   refreshHistory();
-  setInterval(async()=>{
+  window.addEventListener('bridge-dashboard-refresh',async()=>{
     if(document.hidden || !root.closest('.tab-content')?.classList.contains('active'))return;
-    if(Date.now()-listStamp>5000)refreshHistory();
+    refreshHistory();
     if(!pending && selected && job && !terminal(job) && !detailBusy){detailBusy=true;try{await loadDetail(selected,detailVersion);}catch(error){notice('进度暂时无法刷新，保留上次结果：'+error.message);}finally{detailBusy=false;}}
-  },1500);
+  });
 })();

@@ -33,18 +33,18 @@ Windows 上从同一个看板或 MCP 入口操作 TIA Portal V16–V21 工程。
 
 普通用户无需下载源码或自行编译，选择一种方式即可：
 
-v4.17.0 更新了看板布局和桌面图标，支持在看板注册 Codex MCP。V16–V20 新增本地 XML / SCL 批量导入。
+v4.17.1 新增可搜索的工具使用说明，涵盖 Openness 权限、Agent 接入和各页面操作。看板后台轮询间隔统一为 10 分钟，可随时手动刷新。
 
 工具按工程版本选择 Openness API，支持 V16–V21。v4.16.0 在 V17、V18、V21 上完成了原生 API 检查。各版测试深度见下方[版本兼容性](#版本兼容性)。
 
 | 方式 | 下载 | 使用方法 |
 | --- | --- | --- |
-| ZIP 免安装版 | [下载 v4.17.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.0/TiaPortalSourceBridge-4.17.0-Portable.zip) | 完整解压后双击 `WebDashboard.cmd` 或 `LaunchWeb.vbs` |
-| EXE 安装版 | [下载 v4.17.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.0/TiaPortalSourceBridge-4.17.0-Setup.exe) | 运行安装程序，通过桌面或开始菜单打开 |
+| ZIP 免安装版 | [下载 v4.17.1 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.1/TiaPortalSourceBridge-4.17.1-Portable.zip) | 完整解压后双击 `WebDashboard.cmd` 或 `LaunchWeb.vbs` |
+| EXE 安装版 | [下载 v4.17.1 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.1/TiaPortalSourceBridge-4.17.1-Setup.exe) | 运行安装程序，通过桌面或开始菜单打开 |
 
 两种方式均包含 V16–V20 共用引擎和 V21 独立引擎、默认配置和运行模板。先在 TIA Portal 中打开工程，再在看板选择工程和 PLC；目标电脑需满足下面的运行环境要求。
 
-[全部版本与发布说明](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.17.0 版本说明](docs/Release-4.17.0.md) · [ZIP / EXE 的 SHA-256](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.0/SHA256SUMS.txt)。
+[全部版本与发布说明](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.17.1 版本说明](docs/Release-4.17.1.md) · [ZIP / EXE 的 SHA-256](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.1/SHA256SUMS.txt)。
 
 GitHub 的 **Code → Download ZIP** 和 Release 中自动生成的 **Source code** 是源码压缩包；需要解压即用，请选择上面的 **Portable.zip**。EXE 安装包目前未做代码签名。
 

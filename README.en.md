@@ -31,18 +31,18 @@ For the current tool list and parameters, use the dashboard's **MCP tool diction
 
 You do not need to download the source or compile the application. Choose either package:
 
-v4.17.0 refreshes the dashboard and desktop icon, adds Codex MCP registration, and supports local XML and SCL batch imports on V16–V20.
+v4.17.1 adds a searchable guide to Openness permissions, agent setup and dashboard features. Background polling runs every 10 minutes. Use the refresh button for an immediate update.
 
 The bridge selects the Openness API for each V16–V21 project. The v4.16.0 release included native API checks on V17, V18 and V21. V17 also identified an open project. See [Version compatibility](#version-compatibility) for the evidence for each major.
 
 | Package | Download | How to run |
 | --- | --- | --- |
-| Portable ZIP | [Download v4.17.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.0/TiaPortalSourceBridge-4.17.0-Portable.zip) | Extract the entire archive, then double-click `WebDashboard.cmd` or `LaunchWeb.vbs` |
-| Windows installer | [Download v4.17.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.0/TiaPortalSourceBridge-4.17.0-Setup.exe) | Run the installer, then open the application from the desktop or Start menu |
+| Portable ZIP | [Download v4.17.1 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.1/TiaPortalSourceBridge-4.17.1-Portable.zip) | Extract the entire archive, then double-click `WebDashboard.cmd` or `LaunchWeb.vbs` |
+| Windows installer | [Download v4.17.1 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.1/TiaPortalSourceBridge-4.17.1-Setup.exe) | Run the installer, then open the application from the desktop or Start menu |
 
 Both packages include the V16–V20 engine and the dedicated V21 engine, default configuration, and runtime templates. Open your project in TIA Portal first, then select the project and PLC in the dashboard. The target computer must meet the requirements below.
 
-[All releases and release notes](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.17.0 release notes (Chinese)](docs/Release-4.17.0.md) · [SHA-256 hashes for both downloads](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.0/SHA256SUMS.txt).
+[All releases and release notes](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.17.1 release notes (Chinese)](docs/Release-4.17.1.md) · [SHA-256 hashes for both downloads](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.17.1/SHA256SUMS.txt).
 
 GitHub's **Code → Download ZIP** and the automatically generated **Source code** release archives contain source code, not a ready-to-run application. For portable use, download **Portable.zip** above. The EXE installer is currently unsigned.
 

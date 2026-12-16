@@ -50,6 +50,5 @@
   stop.addEventListener('click',()=>update('stop'));
   function visible() {return !document.hidden && section.getClientRects().length>0;}
   update();
-  setInterval(()=>{if(visible()) update();},5000);
-  document.addEventListener('visibilitychange',()=>{if(visible()) update();});
+  window.addEventListener('bridge-dashboard-refresh',()=>{if(visible()) update();});
 })();

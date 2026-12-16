@@ -128,7 +128,7 @@ internal static class BrowserLifetimeChecks
             File.SetLastWriteTimeUtc(assetPath,DateTime.UtcNow.AddSeconds(-3));
             Check(Request(server, listener, url, "/absent.js", null, 404, "*") == "", "missing file still returns 404");
             Request(server, listener, url, "/api/execution-log", "{}", 405, "*");
-            lock (gate) { leases.Heartbeat("sleeping-tab", DateTime.UtcNow.AddSeconds(-120)); }
+            lock (gate) { leases.Heartbeat("sleeping-tab", DateTime.UtcNow.AddMinutes(-16)); }
             Thread.Sleep(1200);
             lock (gate) { Check(leases.Count == 0, "expired page is removed from active count"); }
             Check(listener.IsListening && (bool)running.GetValue(server), "expired heartbeat does not stop service");
@@ -166,8 +166,10 @@ internal static class BrowserLifetimeChecks
             leases.Release("tab-a", t.AddSeconds(1)); Check(leases.Count == 1, "other tab remains");
             leases.Release("unknown", t.AddSeconds(2)); Check(leases.Count == 1, "unknown release ignored");
             leases.Release("tab-b", t.AddSeconds(3)); Check(leases.Count == 0, "last release updates count");
-            leases.Heartbeat("sleeping", t); leases.Expire(t.AddSeconds(90)); Check(leases.Count == 1, "heartbeat boundary");
-            leases.Expire(t.AddSeconds(91)); Check(leases.Count == 0, "stale heartbeat expires");
+            leases.Heartbeat("sleeping", t);
+            leases.Expire(t.AddMinutes(10)); Check(leases.Count == 1, "ten-minute heartbeat remains active");
+            leases.Expire(t.AddMinutes(15)); Check(leases.Count == 1, "heartbeat boundary");
+            leases.Expire(t.AddMinutes(15).AddSeconds(1)); Check(leases.Count == 0, "stale heartbeat expires");
             leases.Heartbeat("stable", "old-page", t.AddSeconds(120));
             leases.Heartbeat("stable", "new-page", t.AddSeconds(121));
             leases.Release("stable", "old-page", t.AddSeconds(122)); Check(leases.Count == 1, "late old release preserves refreshed page");

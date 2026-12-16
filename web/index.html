@@ -685,6 +685,7 @@
   <link rel="stylesheet" href="/index-browser.css">
   <link rel="stylesheet" href="/guide-cylinder.css">
   <link rel="stylesheet" href="/check-panels.css">
+  <link rel="stylesheet" href="/user-guide.css">
 </head>
 <body>
 
@@ -751,8 +752,12 @@
     </div>
 
     <div class="header-actions">
+      <button id="openUserGuide" type="button" class="btn" aria-haspopup="dialog" aria-label="工具使用说明" title="工具使用说明">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1Z M12 6v14"/></svg>
+        <span>工具使用说明</span>
+      </button>
       <button class="btn" id="featureFinder" type="button" aria-haspopup="dialog" aria-label="搜索功能" title="搜索功能 (Ctrl + K)"><span>搜索功能</span><kbd>Ctrl K</kbd></button>
-      <button class="btn btn-sm" id="refreshConnection" onclick="fetchStatus(true)" aria-label="刷新连接状态" title="只刷新连接状态，不重新读取工程源码">
+      <button class="btn btn-sm" id="refreshConnection" onclick="refreshDashboard(true)" aria-label="刷新连接状态" title="刷新工程连接、服务状态和当前页记录">
         <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
       </button>
       <button class="btn btn-sm" onclick="shutdownServer()" style="background:rgba(239,68,68,0.15); color:var(--ui-f87171); border:1px solid rgba(239,68,68,0.35);" title="退出后台服务进程">
@@ -1560,6 +1565,16 @@
   <script>
     var currentStatus = {};
     let statusRequestSerial = 0, statusRequestPending = false;
+    const dashboardPollInterval = 10 * 60 * 1000;
+    let statusTimer, refreshOnReturn = false;
+
+    function refreshDashboard(manual = false) {
+      if (dashboardLeaving) return;
+      refreshOnReturn = document.hidden;
+      if (refreshOnReturn) return;
+      fetchStatus(manual);
+      window.dispatchEvent(new Event('bridge-dashboard-refresh'));
+    }
     let allTools = [];
     let activeKindFilter = '';
     let currentLogType = 'mcp';
@@ -1603,11 +1618,22 @@
       if (statusRequestPending && !isManual) return;
       const ticket = ++statusRequestSerial;
       statusRequestPending = true;
+      clearTimeout(statusTimer);
       try {
         const res = await fetch('/api/status' + (isManual ? '?refresh=true' : ''), {cache: 'no-store', bridgeTimeout: 10000});
         if (!res.ok) throw new Error('状态读取失败：HTTP ' + res.status);
         const data = await res.json();
         if (ticket !== statusRequestSerial) return;
+        // Discovery runs asynchronously. Collect the result within the server's 3 s cache window.
+        if (data.portal_discovery?.state === 'pending') {
+          statusTimer = setTimeout(() => {
+            if (document.hidden) refreshOnReturn = true;
+            else if (!dashboardLeaving) fetchStatus();
+          }, 750);
+        }
+        else if (data.active_project_is_running && data.available_plcs?.length === 0) {
+          waitForPlcList(ticket);
+        }
         const priorProject = currentStatus.active_project || currentStatus.project_path;
         const targetChanged = priorProject !== (data.active_project || data.project_path) ||
           currentStatus.target_plc !== data.target_plc || currentStatus.target_token !== data.target_token;
@@ -1723,46 +1749,7 @@
           idxBadge.textContent = '无快照';
         }
 
-        // Action status
-        if (data.current_action) {
-          const act = data.current_action;
-          if (act.actionName === 'build-index' && act.status !== 'running' && act.task_id && lastIndexTask !== act.task_id) {
-            lastIndexTask = act.task_id;
-            if (document.getElementById('tab-index').classList.contains('active')) loadIndexSummary();
-          }
-          const badge = document.getElementById('actionStatusBadge');
-          if (act.status === 'running') {
-            badge.textContent = '执行中: ' + act.actionName;
-            badge.className = 'badge badge-amber';
-          } else if (act.status === 'completed') {
-            badge.textContent = '完成 (' + act.actionName + ')';
-            badge.className = 'badge badge-green';
-          } else if (act.status === 'outcome_unknown' || act.status === 'cancelled') {
-            badge.textContent = act.status === 'cancelled' ? '已取消' : '超时，等待后台结果';
-            badge.className = 'badge badge-amber';
-          } else if (act.status === 'failed') {
-            badge.textContent = '失败: ' + act.actionName;
-            badge.className = 'badge badge-red';
-          } else {
-            badge.textContent = '空闲';
-            badge.className = 'badge badge-teal';
-          }
-
-          badge.title = [act.message, '任务：' + (act.task_id || ''), act.project_path, act.plc_name].filter(Boolean).join('\n');
-          // Render live console logs
-          if (act.logs && act.logs.length > 0) {
-            const consoleBox = document.getElementById('executionConsole');
-            consoleBox.innerHTML = act.logs.map(l => {
-              let cls = 'console-line';
-              if (l.includes('[ERR]') || l.includes('失败') || l.includes('错误')) cls += ' err';
-              else if (l.includes('成功') || l.includes('完成')) cls += ' succ';
-              else if (l.includes('>>>')) cls += ' info';
-              return `<div class="${cls}">${escapeHtml(l)}</div>`;
-            }).join('');
-            consoleBox.scrollTop = consoleBox.scrollHeight;
-          }
-        }
-
+        if (data.current_action) renderAction(data.current_action);
         if (isManual) appendConsoleLog('状态已手动刷新。', 'info');
       } catch (err) {
         if (ticket === statusRequestSerial) {
@@ -1771,6 +1758,62 @@
         }
       } finally {
         if (ticket === statusRequestSerial) statusRequestPending = false;
+      }
+    }
+
+    async function waitForPlcList(ticket) {
+      // Device discovery starts after project discovery. Read its own cache until ready.
+      for (let attempt = 0; attempt < 15; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        if (ticket !== statusRequestSerial || dashboardLeaving) return;
+        if (document.hidden) {
+          refreshOnReturn = true;
+          return;
+        }
+        try {
+          const response = await fetch('/api/plcs', {cache:'no-store', bridgeTimeout:10000});
+          if (response.ok && (await response.json()).plcs?.length && ticket === statusRequestSerial) {
+            return fetchStatus();
+          }
+        } catch (error) { console.error(error); }
+      }
+    }
+
+    function renderAction(act) {
+      if (act.actionName === 'build-index' && act.status !== 'running' && act.task_id && lastIndexTask !== act.task_id) {
+        lastIndexTask = act.task_id;
+        if (document.getElementById('tab-index').classList.contains('active')) loadIndexSummary();
+      }
+      const badge = document.getElementById('actionStatusBadge');
+      if (act.status === 'running') {
+        badge.textContent = '执行中: ' + act.actionName;
+        badge.className = 'badge badge-amber';
+      } else if (act.status === 'completed') {
+        badge.textContent = '完成 (' + act.actionName + ')';
+        badge.className = 'badge badge-green';
+      } else if (act.status === 'outcome_unknown' || act.status === 'cancelled') {
+        badge.textContent = act.status === 'cancelled' ? '已取消' : '超时，等待后台结果';
+        badge.className = 'badge badge-amber';
+      } else if (act.status === 'failed') {
+        badge.textContent = '失败: ' + act.actionName;
+        badge.className = 'badge badge-red';
+      } else {
+        badge.textContent = '空闲';
+        badge.className = 'badge badge-teal';
+      }
+
+      badge.title = [act.message, '任务：' + (act.task_id || ''), act.project_path, act.plc_name].filter(Boolean).join('\n');
+      // Render live console logs
+      if (act.logs && act.logs.length > 0) {
+        const consoleBox = document.getElementById('executionConsole');
+        consoleBox.innerHTML = act.logs.map(l => {
+          let cls = 'console-line';
+          if (l.includes('[ERR]') || l.includes('失败') || l.includes('错误')) cls += ' err';
+          else if (l.includes('成功') || l.includes('完成')) cls += ' succ';
+          else if (l.includes('>>>')) cls += ' info';
+          return `<div class="${cls}">${escapeHtml(l)}</div>`;
+        }).join('');
+        consoleBox.scrollTop = consoleBox.scrollHeight;
       }
     }
 
@@ -2236,9 +2279,7 @@
       return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
-    // Auto poll status every 3 seconds
     fetchStatus();
-    setInterval(() => { if (!document.hidden && !dashboardLeaving) fetchStatus(); }, 5000);
 
     async function refreshPlcs(force = false) {
       const btn = document.getElementById('refreshPlcBtn');
@@ -2283,7 +2324,7 @@
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const result = await response.json();
         if (result.success !== true) throw new Error(result.error || '服务未确认退出请求');
-        dashboardLeaving = true; clearInterval(browserHeartbeatTimer);
+        dashboardLeaving = true; clearInterval(dashboardTimer);
       } catch (error) {
         exitRequestPending = false;
         alert('退出结果未确认。' + error.message);
@@ -2311,7 +2352,11 @@
       if (dashboardLeaving) return;
       try { await fetch('/api/browser/heartbeat', {method:'POST', headers:{'Content-Type':'application/json'}, body:browserPayload(), cache:'no-store'}); } catch (_) {}
     }
-    let browserHeartbeatTimer = setInterval(browserHeartbeat, 10000);
+    function pollDashboard() {
+      browserHeartbeat();
+      refreshDashboard();
+    }
+    let dashboardTimer = setInterval(pollDashboard, dashboardPollInterval);
     browserHeartbeat();
     function releaseBrowserLease() {
       const payload = new Blob([browserPayload()], {type:'application/json'});
@@ -2320,15 +2365,19 @@
       }
     }
     window.addEventListener('pagehide', () => {
-      dashboardLeaving = true; clearInterval(browserHeartbeatTimer);
+      dashboardLeaving = true; clearInterval(dashboardTimer);
+      clearTimeout(statusTimer);
       releaseBrowserLease();
     });
     window.addEventListener('pageshow', event => {
       if (!event.persisted) return;
-      dashboardLeaving = false; browserHeartbeat();
-      browserHeartbeatTimer = setInterval(browserHeartbeat, 10000);
+      dashboardLeaving = false;
+      pollDashboard();
+      dashboardTimer = setInterval(pollDashboard, dashboardPollInterval);
     });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) browserHeartbeat(); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && refreshOnReturn) refreshDashboard();
+    });
   </script>
   <script src="/panel-watch.js"></script>
   <script src="/workspace.js"></script>
@@ -2368,5 +2417,6 @@
   <script src="/work-pages.js"></script>
   <script src="/guide-cylinder.js"></script>
   <script src="/check-panels.js"></script>
+  <script src="/user-guide.js"></script>
 </body>
 </html>

@@ -22,7 +22,8 @@ namespace TiaPortalSourceBridge.Web
         }
         internal void Expire(DateTime now)
         {
-            foreach (var id in clients.Where(c => now - c.Value.Item2 > TimeSpan.FromSeconds(90)).Select(c => c.Key).ToArray()) clients.Remove(id);
+            // Allow five minutes of browser scheduling delay after the ten-minute heartbeat.
+            foreach (var id in clients.Where(c => now - c.Value.Item2 > TimeSpan.FromMinutes(15)).Select(c => c.Key).ToArray()) clients.Remove(id);
         }
     }
 

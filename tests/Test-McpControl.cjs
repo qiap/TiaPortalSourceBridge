@@ -29,7 +29,7 @@ const fixture=require('./workbench-fixture.cjs');
     assert.equal(req.headers()['x-mcp-control'],'control');assert.equal(req.headers()['x-mcp-generation'],'host1');
     await waitState('已停止');assert.ok(await stop.isDisabled());
     await start.click();await waitState('运行中');assert.equal(starts,1);
-    state='unmanaged';await waitState('未受管');
+    state='unmanaged';await page.click('#refreshConnection');await waitState('未受管');
     assert.ok(await start.isDisabled());assert.ok(await stop.isDisabled());
     assert.equal(f.calls.filter(c=>c.route==='/api/shutdown').length,0);
     console.log('PASS: MCP dashboard user, membership, independent controls, rejected busy stop and foreign host.');

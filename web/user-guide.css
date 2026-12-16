@@ -1,0 +1,49 @@
+#openUserGuide {white-space:nowrap;gap:7px;margin-right:6px}
+#openUserGuide svg {color:var(--primary)}
+#userGuide {
+  margin:auto;padding:0;width:min(1060px,95vw);height:min(790px,90dvh);
+  max-width:none;max-height:none;overflow:hidden;box-sizing:border-box;
+  border:1px solid var(--card-border);border-radius:16px;color:var(--text);
+  background:var(--card-bg);box-shadow:0 22px 80px #07132a38;
+}
+#userGuide::backdrop {background:#08172d75}
+#userGuide[open] {display:grid;grid-template-rows:auto minmax(0,1fr)}
+body:has(#userGuide[open]) {overflow:hidden}
+.guide-top {display:flex;align-items:center;gap:16px;padding:16px 22px;border-bottom:1px solid var(--card-border)}
+.guide-top strong {font-size:18px;white-space:nowrap}
+.guide-top input {margin-left:auto;width:min(380px,55%);font-size:14px;padding:9px 12px;border:1px solid var(--card-border);border-radius:8px}
+.guide-close {font-size:24px;background:transparent;border:0;color:var(--ink);border-radius:6px;line-height:32px;width:32px}
+.guide-close:hover {background:var(--hover)}
+.guide-layout {display:grid;grid-template-columns:245px minmax(0,1fr);min-height:0}
+.guide-list {overflow:auto;background:var(--wash);border-right:1px solid var(--card-border);padding:4px 12px 24px}
+.guide-list p {color:var(--text-muted);font-size:12px;font-weight:600;margin:16px 12px 6px}
+.guide-list button {background:none;border:0;color:var(--ink);width:100%;text-align:left;padding:8px 12px;border-radius:7px;font-size:14px;line-height:1.45}
+.guide-list button:hover {background:var(--hover)}
+.guide-list button[aria-current] {background:var(--primary-light);color:var(--primary);font-weight:600}
+.guide-body {overflow:auto;overscroll-behavior:contain;padding:clamp(20px,3vw,42px);font-size:15px;line-height:1.8;overflow-wrap:anywhere}
+.guide-body h2 {font-size:24px;letter-spacing:0;line-height:1.35;margin:0 0 10px;color:var(--text)}
+.guide-body h3 {font-size:17px;color:var(--text);margin:22px 0 8px}
+.guide-body .guide-desc {margin:0 0 20px;color:var(--text-muted)}
+.guide-body ol {margin:0 0 14px;padding-left:1.6em;color:var(--ink);list-style:decimal}
+.guide-body li {padding-left:5px;margin:8px 0}
+.guide-body li::marker {color:var(--primary);font-weight:600}
+.guide-body .guide-note {background:var(--primary-light);border-left:3px solid var(--primary);padding:11px 15px;margin:18px 0;font-size:14px;color:var(--ink);border-radius:0 8px 8px 0}
+.guide-body .guide-code {background:var(--wash);border:1px solid var(--card-border);border-radius:9px;margin:12px 0;padding:14px}
+.guide-body .guide-code pre {padding:0;background:none;color:var(--text);margin:0 0 8px;font:14px/1.65 Consolas,"Microsoft YaHei UI",monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:none}
+.guide-body .guide-links {display:flex;gap:12px;flex-wrap:wrap;font-size:13px;margin-top:12px}
+.guide-body .guide-go {border-top:1px solid var(--card-border);padding-top:20px;margin-top:24px;display:flex;gap:10px;flex-wrap:wrap}
+.guide-body .guide-tool {border-top:1px solid var(--card-border);padding:12px 0}
+.guide-tool summary {color:var(--primary);font:14px/1.75 Consolas,monospace}
+.guide-tool p {margin:8px 0 0;font-size:14px;color:var(--ink)}
+@media(max-width:1250px){#openUserGuide span{display:none}#openUserGuide{margin-right:0}}
+@media(max-width:720px){
+  #userGuide {height:96dvh;width:96vw}
+  .guide-top {padding:12px;gap:6px}
+  .guide-top strong {font-size:15px}
+  .guide-layout {grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  .guide-list {display:flex;gap:5px;padding:9px;border:0;border-bottom:1px solid var(--card-border)}
+  .guide-list button {white-space:nowrap;width:auto}
+  .guide-list p {display:none}
+  .guide-body {padding:18px;font-size:14px}
+  .guide-body h2 {font-size:21px}
+}

@@ -87,6 +87,7 @@ async function test() {
     assert.equal(f.calls.filter(c=>c.route==='/api/io/graph-test/run').length,2);
     assert.equal(f.calls.filter(c=>c.route==='/api/io/graph-test/stop').length,1);
     f.setStatus({active_project:'E:/Other.ap17',project_path:'E:/Other.ap17',target_token:'token2'});
+    await page.click('#refreshConnection');
     await page.waitForFunction(()=>window.currentStatus?.target_token==='token2');
     await loc('gtControls').waitFor({state:'hidden'});
     assert.equal(await loc('gtRunResult').textContent(),'');
