@@ -116,6 +116,73 @@ internal static class ReviewServerChecks
         File.AppendAllText(Path.Combine(folder,entry.id+".xml")," ");
         Request(server,listener,url,api+"load","POST",args,409);
     }
+    static void RejectReview(Action action,string message)
+    {
+        bool denied=false;
+        try{action();}catch(InvalidOperationException){denied=true;}
+        Check(denied,message);
+    }
+    static void CheckChangeReview(HttpListener listener,WebServer server,string root,string url,Dictionary<string,object> target)
+    {
+        string project=Text(target,"project_path"),folder=ChangeReview.Root(Path.Combine(root,"config.json"));
+        const string api="/api/io/change-review/";
+        Func<string,Dictionary<string,object>,int,Dictionary<string,object>> request=(op,payload,code)=>
+            Request(server,listener,url,api+op,"POST",payload,code,url,"same-origin");
+        var sample=request("sample",D(),200);
+        string before=Text(sample,"before_xml"),after=Text(sample,"after_xml");
+        var compare=request("lad",D("before_xml",before,"after_xml",after,"network",1),200);
+        Check((int)compare["changed"]==2 && (int)compare["total"]==8,"LAD same-input comparison");
+        request("lad",D("before_xml","<x/>"),409);
+        string id=Guid.NewGuid().ToString("N"),signature=ChangeReview.Signature(before,after);
+        const string tool="tia_import_local_files";
+        var data=new[]{new ReviewSource{before=before,after=after,name="DemoRelay",group="/"}};
+        Check(!ChangeReview.Required(folder,project,"PLC",false,null),"compatibility default");
+        var plan=ChangeReview.Create(folder,id,project,"PLC",tool,signature,data,"fixture");
+        Check((string)plan["state"]=="pending" && ChangeReview.Required(folder,project,"PLC",false,id),"pending cannot be bypassed by omission");
+        var body=new Dictionary<string,object>(target){{"id",id},{"fingerprint",plan["fingerprint"]},{"index",0}};
+        var policy=new Dictionary<string,object>(target){{"required",true},{"confirm",true}};
+        Request(server,listener,url,api+"policy","POST",policy,403);
+        request("policy",policy,200);
+        Check(ChangeReview.Required(folder,project,"PLC",false,null) && !ChangeReview.Required(folder,project,"Other",false,null),"project policy scoped");
+        policy["required"]=false;request("policy",policy,200);
+        var records=request("list",target,200);
+        Check(((IEnumerable)records["items"]).Cast<object>().Count()==1,"list pending");
+        RejectReview(()=>ChangeReview.Claim(folder,project,"PLC",id,tool,signature),"pending rejected before write");
+        RejectReview(()=>ChangeReview.Query(folder,project,"Other",id),"wrong PLC");
+        RejectReview(()=>ChangeReview.Query(folder,project+"x","PLC",id),"wrong project");
+        var view=request("detail",body,200);
+        Check(Text((Dictionary<string,object>)view["source"],"after")==after,"detail source bound to digest");
+        var semantic=(Dictionary<string,object>)view["semantic"];
+        Check(((IEnumerable)semantic["lad"]).Cast<object>().Any(),"structured LAD changes in preview");
+        body["approve"]=true;request("decision",body,409);
+        body["confirm"]=true;body["target_token"]="invalid";request("decision",body,409);
+        body["target_token"]=target["target_token"];body["fingerprint"]="wrong";request("decision",body,409);
+        body["fingerprint"]=plan["fingerprint"];
+        Check(Text(request("decision",body,200),"state")=="approved","approve once");
+        request("decision",body,409);
+        RejectReview(()=>ChangeReview.Claim(folder,project,"PLC",id,"other",signature),"wrong tool");
+        RejectReview(()=>ChangeReview.Claim(folder,project,"PLC",id,tool,signature+"x"),"stale live source");
+        ChangeReview.Claim(folder,project,"PLC",id,tool,signature);
+        RejectReview(()=>ChangeReview.Claim(folder,project,"PLC",id,tool,signature),"approval spent");
+        Check(Text(ChangeReview.Query(folder,project,"PLC",id),"state")=="consumed","consumed receipt");
+        string second=Guid.NewGuid().ToString("N");
+        var reject=ChangeReview.Create(folder,second,project,"PLC",tool,signature,data,"fixture");
+        ChangeReview.Decide(folder,project,"PLC",second,Text(reject,"fingerprint"),false);
+        RejectReview(()=>ChangeReview.Claim(folder,project,"PLC",second,tool,signature),"rejection respected");
+        string third=Guid.NewGuid().ToString("N");
+        var tamper=ChangeReview.Create(folder,third,project,"PLC",tool,signature,data,"fixture");
+        File.AppendAllText(Path.Combine(folder,third+".sources")," ");
+        RejectReview(()=>ChangeReview.Decide(folder,project,"PLC",third,Text(tamper,"fingerprint"),true),"altered review source");
+        var graph=D("require_approval",true,"block_name","Graph","patches_json","[]","expected_hash",signature);
+        var g=ChangeReview.Graph(folder,project,"PLC",graph,signature,"after","required","plc","a","b",true);
+        graph["review_id"]=g["id"];
+        ChangeReview.Decide(folder,project,"PLC",Text(g,"id"),Text(g,"fingerprint"),true);
+        RejectReview(()=>ChangeReview.Graph(folder,project,"PLC",graph,signature,"after","required","none","a","b",false),"changed compile option");
+        ChangeReview.Graph(folder,project,"PLC",graph,signature,"after","required","plc","a","b",false);
+        RejectReview(()=>ChangeReview.Graph(folder,project,"PLC",graph,signature,"after","required","plc","a","b",false),"GRAPH replay");
+        Check(ChangeReview.Root(Path.Combine(root,"engines","v21","mcp-config.json"))==folder,"V21 uses same store");
+        Console.WriteLine("PASS: review HTTP, scope, confirmation, policy, source digests, replay and offline LAD comparison.");
+    }
     static void Run(string[] args)
     {
         string root=Path.GetFullPath(args[0]);Directory.CreateDirectory(root);string project=Path.Combine(root,"Fixture.ap17"),config=Path.Combine(root,"config.json");File.WriteAllText(project,"fixture");File.WriteAllText(config,CylinderWritePipeline.Json().Serialize(D("projectPath",project,"sourceDirectory",root,"tiaPortalVersion","V17")));
@@ -126,6 +193,7 @@ internal static class ReviewServerChecks
         Check(store.Load().objects.Single().state=="ready"&&store.Load().objects.Single().content_hash!=IndexJson.Hash(xml),"HTTP review uses actual hydrated object hash");
         var probe=new TcpListener(IPAddress.Loopback,0);probe.Start();int port=((IPEndPoint)probe.LocalEndpoint).Port;probe.Stop();var server=new WebServer(config,port);var listener=(HttpListener)Field(server,"_listener");listener.Start();string url="http://127.0.0.1:"+port;
         var targets=(ActionTarget)Field(server,"actionTargets");var target=D("project_path",project,"plc_name","PLC","target_token",targets.Sign(project,"PLC"));
+        CheckChangeReview(listener,server,root,url,target);
         var report=new IoReconcileReport{id="report",snapshot_id="snapshot",project_path=project,plc_name="PLC",options=new IoReconcileOptions{scope="native",table="\nTags",type=2,comment=3},nativeTableSignatures=new Dictionary<string,string>{{"\n\nTags",TagTableXml.Signature(xml)}},rows=new List<IoReconcileRow>{new IoReconcileRow{excel_row=2,status="excel_only",name="New",type="Bool",address="I0.1",comment="new point"}}};
         ((IDictionary)Field(server,"reconcileReports")).Add(report.id,report);
         var job=Activator.CreateInstance(typeof(WebServer).GetNestedType("IoJob",BindingFlags.NonPublic),true);foreach(var pair in D("id","snapshot","project",project,"plc","PLC","state","completed","result",new IoSnapshot{project_path=project,plc_name="PLC"}))job.GetType().GetField(pair.Key,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic).SetValue(job,pair.Value);((IDictionary)Field(server,"ioJobs")).Add("snapshot",job);

@@ -244,7 +244,7 @@ namespace TiaPortalSourceBridge.Indexing
         internal object Hydrate(IEnumerable<IndexEntry> selected, Func<IndexEntry, string> read, int limit, bool force, int timeBudgetMs = 15000)
         {
             if (limit < 1 || limit > 1000) throw new ArgumentException("max_objects 必须在1..1000。");
-            int updated = 0, reused = 0, failed = 0, conflicts = 0, attempted = 0;
+            int updated = 0, reused = 0, failed = 0, conflicts = 0, attempted = 0, onlineSkipped = 0;
             var reasons = new Dictionary<string,int>();
             var errors = new List<object>(); var ids = selected.Select(e => e.id).Distinct().ToArray();
             var timer = Stopwatch.StartNew(); string stop = "completed";
@@ -273,7 +273,13 @@ namespace TiaPortalSourceBridge.Indexing
                     if (e.kind != "hardware" && (content.object_name != e.name || !string.Equals(content.source_version, version, StringComparison.OrdinalIgnoreCase)))
                         throw new InvalidOperationException("读取内容的名称或 TIA 版本与索引对象不匹配。");
                 }
-                catch (Exception ex) { failure = ex; }
+                catch (OperationCanceledException) { throw; }
+                catch (Openness.OnlineExportBlocked) { onlineSkipped++; continue; }
+                catch (Exception ex)
+                {
+                    if (Openness.PlcAccess.OnlineError(ex)) { onlineSkipped++; continue; }
+                    failure = ex;
+                }
                 using (Lock())
                 {
                     var latest = Load();
@@ -300,7 +306,7 @@ namespace TiaPortalSourceBridge.Indexing
                     Save(current);
                 }
             }
-            return new { read_reasons = reasons, updated = updated, reused = reused, failed = failed, conflicts = conflicts, stop_reason = stop, elapsed_ms = timer.ElapsedMilliseconds, errors = errors.ToArray(), status = Status() };
+            return new { read_reasons = reasons, updated = updated, reused = reused, failed = failed, online_skipped = onlineSkipped, conflicts = conflicts, stop_reason = stop, elapsed_ms = timer.ElapsedMilliseconds, errors = errors.ToArray(), status = Status() };
         }
         internal IEnumerable<IndexEntry> Select(string kind, string owner, string group, string name)
         {

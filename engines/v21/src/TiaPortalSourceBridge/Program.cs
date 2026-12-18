@@ -40,6 +40,8 @@ namespace TiaPortalSourceBridge
             }
 
             string command = args[0].Trim().ToLowerInvariant();
+            if ((command=="mcp" || command=="mcp-client" || command=="mcp-dashboard-client" || command=="mcp-host")
+                && !AgentOptions.Configure(args, true, GetConfigPath(args))) return 2;
             if (!RuntimeIntegrity.CheckStartup(command)) return 2;
             string configPath = GetConfigPath(args);
 
@@ -441,7 +443,7 @@ namespace TiaPortalSourceBridge
             Console.WriteLine("  TiaPortalSourceBridge.exe keep-devices --project <副本.ap21> --plc-device <设备名> --hmi-device <设备名>");
             Console.WriteLine("  TiaPortalSourceBridge.exe mcp [--config <mcp-config.json>]");
             Console.WriteLine("  TiaPortalSourceBridge.exe mcp-host --config <mcp-config.json> [--project <Project.ap21>]");
-            Console.WriteLine("  TiaPortalSourceBridge.exe mcp-client");
+            Console.WriteLine("  TiaPortalSourceBridge.exe mcp-client [--profile full|compact] [--portal-version V21]");
         }
     }
 }

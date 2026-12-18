@@ -95,7 +95,7 @@ namespace TiaPortalSourceBridge.Mcp
                         Console.Error.WriteLine("连接 MCP 服务超时，请先启动看板或 StartMcp.bat。");
                         return 1;
                     }
-                    PipeClientRelay.Run(pipe, Console.In, Console.Out);
+                    PipeClientRelay.Run(pipe, Console.In, Console.Out, AgentOptions.Relay);
                 }
                 return 0;
             }

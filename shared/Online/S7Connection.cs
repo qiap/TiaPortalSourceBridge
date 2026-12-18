@@ -139,6 +139,20 @@ namespace TiaPortalSourceBridge.Online
     {
         public string Text; public int Db; public int Offset; public int Bit=-1; public byte Area=0x84;
         public string Type; public int Size;
+        public static PlcAddress ParseRead(string text, string requestedType)
+        {
+            string raw=(text??"").Trim().ToUpperInvariant();
+            string value=raw.StartsWith("%",StringComparison.Ordinal)?raw.Substring(1):raw;
+            if (value.StartsWith("DB",StringComparison.Ordinal)) return Parse(value,requestedType);
+            var m=Regex.Match(value,@"\A([IQM])(?:X?([0-9]{1,7})\.([0-7])|([BWD])([0-9]{1,7}))\z");
+            if (!m.Success) throw new ArgumentException("仅可读标准 DB 和 I/Q/M，例如 DB10.DBW2、%IW44、I45.1、%Q224.2、MD8。");
+            bool bit=m.Groups[3].Success;
+            var address=new PlcAddress { Text=raw, Db=0,
+                Area=(byte)(value[0]=='I'?0x81:value[0]=='Q'?0x82:0x83),
+                Offset=int.Parse(m.Groups[bit?2:5].Value), Bit=bit?int.Parse(m.Groups[3].Value):-1 };
+            return SetType(address,bit?"X":m.Groups[4].Value,requestedType);
+        }
+
         public static PlcAddress Parse(string text, string requestedType)
         {
             Match m=Regex.Match(text ?? "", @"^DB([1-9][0-9]{0,4})\.DB([XBWD])([0-9]+)(?:\.([0-7]))?$",RegexOptions.IgnoreCase);
@@ -148,13 +162,17 @@ namespace TiaPortalSourceBridge.Online
             string width=m.Groups[2].Value.ToUpperInvariant();
             if(width=="X") { if(!m.Groups[4].Success)throw new ArgumentException("DBX requires a bit index."); a.Bit=int.Parse(m.Groups[4].Value); }
             else if(m.Groups[4].Success) throw new ArgumentException("Only DBX has a bit index.");
+            return SetType(a,width,requestedType);
+        }
+        private static PlcAddress SetType(PlcAddress a,string width,string requestedType)
+        {
             a.Type=string.IsNullOrWhiteSpace(requestedType) ? (width=="X"?"Bool":width=="B"?"Byte":width=="W"?"Word":"DWord") : requestedType;
             switch(a.Type.ToLowerInvariant())
             {
-                case "bool":a.Size=1; if(width!="X")throw new ArgumentException("Bool requires DBX.");break;
-                case "byte":case "sint":case "usint":a.Size=1; if(width!="B")throw new ArgumentException("8-bit type requires DBB.");break;
-                case "word":case "int":case "uint":a.Size=2;if(width!="W")throw new ArgumentException("16-bit type requires DBW.");break;
-                case "dword":case "dint":case "udint":case "real":case "time":a.Size=4;if(width!="D")throw new ArgumentException("32-bit type requires DBD.");break;
+                case "bool":a.Size=1; if(width!="X")throw new ArgumentException("Bool requires a bit address.");break;
+                case "byte":case "sint":case "usint":a.Size=1; if(width!="B")throw new ArgumentException("8-bit type requires a byte address.");break;
+                case "word":case "int":case "uint":a.Size=2;if(width!="W")throw new ArgumentException("16-bit type requires a word address.");break;
+                case "dword":case "dint":case "udint":case "real":case "time":a.Size=4;if(width!="D")throw new ArgumentException("32-bit type requires a double-word address.");break;
                 default:throw new ArgumentException("Supported types: Bool, Byte, SInt, USInt, Word, Int, UInt, DWord, DInt, UDInt, Real, Time.");
             }
             if((long)a.Offset+a.Size>2097152)throw new ArgumentOutOfRangeException("address");
@@ -220,24 +238,31 @@ namespace TiaPortalSourceBridge.Online
                 return result;
             }
         }
-        private static byte[] Variable(byte function,int db,int offset,int length,int bit)
+        private static byte[] Variable(byte function,int db,int offset,int length,int bit,byte area=0x84)
         {
-            if(db<1||db>65535||offset<0||offset>2097151||length<1||length>200)throw new ArgumentOutOfRangeException("DB read/write range");
+            bool validArea=area==0x84 ? db>=1 && db<=65535 :
+                function==4 && bit<0 && db==0 && (area==0x81 || area==0x82 || area==0x83);
+            if(!validArea || offset<0 || length<1 || length>200 || (long)offset+length>2097152)
+                throw new ArgumentOutOfRangeException("S7 area or range");
             int address=checked(offset*8+(bit<0?0:bit));
-            return new byte[]{function,1,0x12,0x0A,0x10,(byte)(bit<0?2:1),(byte)(length>>8),(byte)length,(byte)(db>>8),(byte)db,0x84,(byte)(address>>16),(byte)(address>>8),(byte)address};
+            return new byte[]{function,1,0x12,0x0A,0x10,(byte)(bit<0?2:1),(byte)(length>>8),(byte)length,(byte)(db>>8),(byte)db,area,(byte)(address>>16),(byte)(address>>8),(byte)address};
         }
         public byte[] Read(int db,int offset,int length)
         {
-            byte[] response=Job(Variable(4,db,offset,length,-1),new byte[0]);
+            return ReadArea(0x84,db,offset,length);
+        }
+        internal byte[] ReadArea(byte area,int db,int offset,int length)
+        {
+            byte[] response=Job(Variable(4,db,offset,length,-1,area),new byte[0]);
             if(Get16(response,6)!=2 || response[12]!=4 || response[13]!=1 || Get16(response,8)<4)throw new IOException("Malformed ReadVar response.");
             int start=14;
-            if(response[start]!=0xFF)throw new IOException("ReadVar item error 0x"+response[start].ToString("X2")+"; DB may be optimized, inaccessible, missing, or beyond its size.");
+            if(response[start]!=0xFF)throw new IOException("ReadVar item error 0x"+response[start].ToString("X2")+"; area unavailable, address out of range, optimized DB or access denied.");
             if(response[start+1]!=4 || Get16(response,start+2)!=length*8 || response.Length!=start+4+length)throw new IOException("Unexpected ReadVar data size/type.");
             byte[] result=new byte[length];Buffer.BlockCopy(response,start+4,result,0,length);return result;
         }
         public void WriteBool(PlcAddress address,bool value)
         {
-            if(address.Bit<0)throw new ArgumentException("Boolean DBX address required.");
+            if(address.Area!=0x84 || address.Bit<0 || address.Bit>7)throw new ArgumentException("Boolean DBX address required.");
             byte[] response=Job(Variable(5,address.Db,address.Offset,1,address.Bit),new byte[]{0,3,0,1,(byte)(value?1:0)});
             if(Get16(response,6)!=2||response[12]!=5||response[13]!=1||Get16(response,8)!=1||response[14]!=0xFF)throw new IOException("WriteVar rejected by CPU.");
         }

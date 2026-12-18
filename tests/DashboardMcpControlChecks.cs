@@ -229,6 +229,38 @@ internal static class DashboardMcpControlChecks
         flags["dry_run"]=false;
         Check(ProjectOperationGuard.IsMutation("tia_import_local_files",flags),"apply guarded");
     }
+    static void TestAgentClients(string root, string config, string pipeName)
+    {
+        // Isolated host process, real pipe, independent client preferences. No project binding.
+        var engine=Path.Combine(root,"engines","v21");
+        Directory.CreateDirectory(engine);
+        File.WriteAllText(Path.Combine(engine,"mcp-config.json"),"{}");
+        File.WriteAllText(Path.Combine(engine,"tool-catalog.json"),"[]");
+        Check(AgentOptions.Load(config).Setting=="full:auto","unconfigured client preserves full mode");
+        Check(TiaPortalSourceBridge.Web.WebServer.SaveClientCatalog(config,"full:auto","compact:V17")=="compact:V17","save default catalog");
+        Denied(()=>TiaPortalSourceBridge.Web.WebServer.SaveClientCatalog(config,"full:auto","compact:V20"),"reject stale client setting");
+        try{TiaPortalSourceBridge.Web.WebServer.SaveClientCatalog(config,"compact:V17","bad:V21");throw new Exception("bad profile accepted");}
+        catch(ArgumentException){count++;}
+        var json=new JavaScriptSerializer();
+        foreach(var cli in new[]{new[]{"mcp-client"},new[]{"mcp-client","--profile","full"},new[]{"mcp-client"}}) {
+            bool compact=cli.Length==1;
+            Check(AgentOptions.Configure(cli,false,config)&&AgentOptions.Default.Compact==compact,"profile selection precedence");
+            using(var pipe=new NamedPipeClientStream(".",pipeName,PipeDirection.InOut,PipeOptions.Asynchronous)) {
+                pipe.Connect(3000);
+                var input=new StringReader("{\"method\":\"initialize\",\"id\":1}\n{\"method\":\"tools/list\",\"id\":2}\n");
+                var output=new StringWriter();
+                PipeClientRelay.Run(pipe,input,output,AgentOptions.Relay);
+                var lines=output.ToString().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+                Check(lines.Length==2 && lines[0].Contains(compact?"compact":"full"),"client instructions");
+                var reply=(Dictionary<string,object>) json.DeserializeObject(lines[1]);
+                var items=(object[]) ((Dictionary<string,object>)reply["result"])["tools"];
+                Check(compact?items.Length==27:items.Length>70,"pipe roster isolated per client");
+            }
+        }
+        Check(TiaPortalSourceBridge.Web.WebServer.SaveClientCatalog(config,"compact:V17","full:auto")=="full:auto","restore default");
+        AgentOptions.Default=AgentOptions.Load(config);
+    }
+
     static void Test(string root)
     {
         string config=Path.Combine(root,"config.json"),other=Path.Combine(root,"different.json");
@@ -263,6 +295,7 @@ internal static class DashboardMcpControlChecks
                     Thread.Sleep(40);
                 }
                 Check(info.state=="running" && info.pid==host.Id && info.generation.Length==32,"verified child host identity");
+                TestAgentClients(root,config,pipeName);
                 var alien=DashboardHostControl.Status(other,true);
                 Check(alien.state=="unmanaged" && alien.pid==null,"different config rejects status");
                 Denied(()=>DashboardHostControl.Stop(other,info.generation,info),"refuse foreign config even with current PID");

@@ -106,6 +106,20 @@ internal static class GraphTestRunChecks
         Action<long> tick=at=>model.Tick(at,(name,type)=>type=="int"?(object)(short)fake.state:fake.Read(name),edges=>{},(n,v)=>{fake.writes++;fake.feedback=v;});
         tick(0);
         Check(model.State=="running" && model.Current==1 && model.Message.Contains("伸出阀得电"),"blocked explanation");
+        // Force cancellation inside a condition read (not at the loop boundary).
+        // A sampling error must not swallow the stop signal or enable feedback writes.
+        using (var stop=new CancellationTokenSource())
+        {
+            var duringRead=new GraphTestProgress(Plan(),2,null);
+            bool observed=false;
+            try {
+                duringRead.Tick(0,(name,type)=>{
+                    if(type=="int") return (object)(short)1;
+                    stop.Cancel(); stop.Token.ThrowIfCancellationRequested(); return false;
+                },edges=>{},(n,v)=>{fake.writes++;});
+            } catch(OperationCanceledException ex) { observed=ex.CancellationToken==stop.Token; }
+            Check(observed && fake.writes==0,"cancel during condition read reaches stop handler without feedback");
+        }
         var graphOutput=Plan();graphOutput.active_tag="Inst.S_NO";
         var selectedOnly=new GraphTestProgress(graphOutput,2,null);
         Throws(()=>selectedOnly.Tick(0,(tag,type)=>tag=="Inst.S_ACTIVE"?(object)false:(short)2,edges=>{},(n,v)=>{}),"inactive selected GRAPH step must not count as reached");

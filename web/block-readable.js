@@ -1,7 +1,7 @@
 (() => {
   'use strict';const W=window.WorkbenchUI,{n,$,button,field,details,evidence}=W;
   const panel=W.section('blockDetail','程序块详情',$('tab-index'));panel.hidden=true;
-  const form=n('div',null,'form-grid');form.append(field('blockReadMode','读取来源','text',[['cache','从缓存读取'],['live','从博途实时读取']]),field('blockReadFormat','展示格式','text',[['readable','结构化可读视图'],['xml','原始源码 / XML']]));panel.append(form);
+  const form=n('div',null,'form-grid');form.append(field('blockReadMode','读取来源','text',[['auto','自动（在线用缓存）'],['cache','仅本地缓存'],['live','仅博途实时导出']]),field('blockReadFormat','展示格式','text',[['readable','结构化可读视图'],['xml','原始源码 / XML']]));panel.append(form);
   const toolbar=n('div',null,'workbench-actions'),note=n('p',null,'workspace-note'),body=n('div');body.id='blockReadBody';note.id='blockReadNotice';
   let selected=null,offset=0,next=null,busy=false,serial=0,searchSerial=0,timer;
   const read=button('blockReadRefresh','读取当前块',()=>load(0),true),prev=button('blockReadPrev','上一批网络',()=>load(Math.max(0,offset-5))),more=button('blockReadNext','下一批网络',()=>load(next));toolbar.append(read,prev,more);panel.append(toolbar,note,body);
@@ -9,7 +9,12 @@
   function logic(container,value){const stack=[value];let visited=0,opaque=0;while(stack.length&&visited++<10000){const x=stack.pop();if(!x||typeof x!=='object')continue;if(x.boolean_conditions?.length){container.append(n('h4','Bool 条件树'));const pre=n('pre',null,'logic-expression');JSON.stringify(x.boolean_conditions,null,2).split(/(AND|OR|NOT|Coil|SCoil|RCoil)/g).forEach(part=>pre.append(/^(AND|OR|NOT|Coil|SCoil|RCoil)$/.test(part)?n('strong',part):document.createTextNode(part)));container.append(pre);}if(x.opaque||x.raw_xml){opaque++;if(opaque<=200)container.append(details('未覆盖节点 '+(x.anchor||x.kind||''),x.raw_xml||x));}for(const [key,child] of Object.entries(x))if(key!=='raw_xml'&&key!=='boolean_conditions'&&child&&typeof child==='object')stack.push(child);}if(opaque||stack.length)container.classList.add('partial-coverage');if(opaque>200||stack.length)container.append(n('p','局部节点显示达到上限，请查看原始源码。','evidence-warning'));}
   async function load(start){if(!selected||busy)return;busy=true;controls();const ticket=++serial,binding=window.BridgeUI.target(),scope=W.key();body.replaceChildren();note.textContent='正在读取 '+selected.name+'…';
     try{const data=await W.post('block-read',{block_name:selected.name,group_path:selected.group||'/',unit_name:selected.unit_name||'',read_mode:$('blockReadMode').value,format:$('blockReadFormat').value,network_offset:start,network_limit:5},binding);if(ticket!==serial||scope!==W.key())return;
-      body.append(evidence(data));if(data.ok===false||data.tool_error){note.textContent=data.error||'读取失败；不表示块已删除。';next=null;return;}
+      body.append(evidence(data));
+      if(data.source_kind==='index_cache'){
+        const hint=data.freshness==='known_stale'?'已过期':data.ok?'未与现场核对':'缺少源码';
+        body.append(n('p',[data.engineering_state==='Online'?'博途在线，使用工程快照':'本地工程快照',hint,data.indexed_utc,'仅供分析'].filter(Boolean).join(' · '),'evidence-warning'));
+      }
+      if(data.ok===false||data.tool_error){note.textContent=[data.error||'读取失败，不代表块已删除。',data.next_action].filter(Boolean).join(' ');next=null;return;}
       offset=start;next=data.view?.next_network_offset??null;note.textContent=selected.name+' · 网络 '+offset+' / '+(data.view?.total_networks??'—');
       if(data.view){if(data.view.coverage==='partial'||data.view.warnings?.length)body.append(n('p','局部覆盖：未覆盖逻辑保留原文，不能视为完整等价程序。 '+(data.view.warnings||[]).join(' '),'evidence-warning'));
         for(const network of data.view.networks||[]){const card=n('section',null,'network-card');card.append(n('h4','网络 '+network.network+' · '+(network.title||'无标题')),n('p',network.comment||''),n('small','CompileUnit: '+network.compile_unit_id));logic(card,network.logic);card.append(details('节点与端口连接',network.logic));body.append(card);}body.append(details('完整可读文本',data.readable_text||''));
@@ -115,7 +120,7 @@
     if(entries.length)intro.append(n('span','当前结果中 '+count+' 项已缓存'));
     intro.append(n('small',$('blockReadMode').value==='live'
       ? '当前已选择实时读取，下次选择程序块时会从博途获取源码。'
-      : '默认读取本地快照。需要最新代码时，请切换到博途实时读取。'));
+      : $('blockReadMode').value==='cache'?'仅查看本地快照，不访问博途。':'自动模式在离线时读取工程，在在线监视时使用本地快照。'));
     intro.hidden=tableView;
   }
   function clearSelection(){
@@ -260,7 +265,7 @@
   $('blockReadMode').onchange=$('blockReadFormat').onchange=()=>load(0);
   W.bind(panel,()=>{
     ++searchSerial;++copySerial;clearTimeout(timer);entries=[];previousQuery='';collapsed.clear();
-    $('blockReadMode').value='cache';$('blockReadFormat').value='readable';
+    $('blockReadMode').value='auto';$('blockReadFormat').value='readable';
     copyNote.textContent=status.textContent=tally.textContent=info.textContent='';
     clearSelection();renderRows();
   });

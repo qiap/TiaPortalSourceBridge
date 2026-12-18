@@ -182,6 +182,7 @@ namespace TiaPortalSourceBridge.Web
             }
             if(path=="/api/io/index-check"){HandleIndexCheck(context);return true;}
             if (HandleAiSkill(context, path) || HandleProgrammingPreferences(context,path)) return true;
+            if (HandleChangeReview(context,path)) return true;
             if (HandleGraphTest(context, path) || HandleWorkbench(context, path) || HandleHmiEditor(context, path) || HandleTaskCatalog(context, path) || HandleHmiCompanion(context, path) || HandlePeripheral(context, path) || HandleSourceWrite(context, path) || HandleOnlineMonitor(context, path) || HandleSourceReview(context, path) || HandleTagReview(context, path) || HandleIoReconcile(context, path) || HandleAudit(context, path) || HandleCylinderHistory(context, path) || HandleCylinderRecovery(context, path) || HandleCylinderTemplates(context, path) || HandleCylinderBatchPreview(context, path) || HandleCylinderApply(context, path)) return true;
             if (path == "/api/io/read" && request.HttpMethod == "POST") {
                 if (shutdownRequested) { SendJson(response, 503, new { error = "服务正在退出" }); return true; }

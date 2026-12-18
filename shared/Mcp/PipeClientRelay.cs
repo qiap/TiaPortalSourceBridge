@@ -28,7 +28,7 @@ namespace TiaPortalSourceBridge.Mcp
               catch (InvalidOperationException) { return true; }
         }
 
-        internal static void Run(Stream pipe, TextReader input, TextWriter output)
+        internal static void Run(Stream pipe, TextReader input, TextWriter output, Func<string,string> prepare = null)
         {
             object gate = new object();
             long expected = 0, flushed = 0;
@@ -52,7 +52,7 @@ namespace TiaPortalSourceBridge.Mcp
                 while ((line = input.ReadLine()) != null) {
                     if (string.IsNullOrWhiteSpace(line)) continue;
                     if (ExpectsReply(line)) expected++;
-                    writer.WriteLine(line);
+                    writer.WriteLine(prepare == null ? line : prepare(line));
                 }
             }
             int seconds;

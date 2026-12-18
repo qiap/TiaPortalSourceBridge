@@ -220,7 +220,7 @@ namespace TiaPortalSourceBridge.Mcp
             if (new[] { "tia_apply_hardware_configuration", "tia_write_hmi_configuration", "tia_update_graph" }.Contains(name)
                 && args.TryGetValue("dry_run", out dry) && Equals(dry, true)) return false;
             // Compile may update instance DBs. Unknown project operations fail closed.
-            return !(name.StartsWith("tia_read_", StringComparison.Ordinal) || name.StartsWith("tia_list_", StringComparison.Ordinal) ||
+            return !(name=="tia_test_lad" || name=="tia_online_diagnose" || name=="tia_online_read" || name=="tia_online_status" || name.StartsWith("tia_read_", StringComparison.Ordinal) || name.StartsWith("tia_list_", StringComparison.Ordinal) ||
                 name.StartsWith("tia_query_", StringComparison.Ordinal) || name.StartsWith("tia_get_", StringComparison.Ordinal) ||
                 name.StartsWith("tia_search_", StringComparison.Ordinal) || name.StartsWith("tia_generate_", StringComparison.Ordinal) ||
                 new[] { "tia_connect", "tia_disconnect", "tia_disconnect_all", "tia_connection_status", "tia_find_references", "tia_build_project_index", "tia_patch_graph", "tia_compare_projects" }.Contains(name));

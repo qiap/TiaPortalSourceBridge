@@ -65,6 +65,7 @@
         const ticket=generation,current=key(),selected=report;button.disabled=true;detail.textContent='正在读取…';
         try{const result=await request('object',{before_id:selected.before_id,after_id:selected.after_id,object_id:row.id});if(ticket!==generation||current!==key()||selected!==report)return;
           detail.replaceChildren(el('p',result.semantic.warnings.join('；')));
+          window.renderLadChanges?.(detail,result.semantic);
           if(result.semantic.status==='unsupported')detail.append(el('p','此对象按原始文本比较。'));
           const raw=el('details','');raw.append(el('summary','原始文本（按需展开，前 1000 行）'));const pre=el('pre',result.lines.slice(0,1000).map(l=>(l.type==='add'?'+ ':l.type==='delete'?'- ':'  ')+l.text).join('\n'));pre.style.whiteSpace='pre-wrap';raw.append(pre);
           result.semantic.changes.slice(0,100).forEach(c=>{const item=el('details','');item.append(el('summary',c.type+' · '+c.path),el('pre','之前\n'+(c.before||'（无）')+'\n之后\n'+(c.after||'（无）')));detail.append(item);});

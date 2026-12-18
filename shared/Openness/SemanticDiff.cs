@@ -21,6 +21,7 @@ namespace TiaPortalSourceBridge.Web
         public string object_name { get; set; }
         public List<string> warnings { get; set; }
         public List<SemanticChange> changes { get; set; }
+        public object[] lad { get; set; }
         public SemanticDiffResult() { status = "partial"; warnings = new List<string>(); changes = new List<SemanticChange>(); }
     }
 
@@ -50,6 +51,10 @@ namespace TiaPortalSourceBridge.Web
                     result.changes.Add(new SemanticChange { area = key.Split('/')[0], path = key, type = !hasA ? "add" : !hasB ? "delete" : "change", before = x, after = y });
                 }
                 result.status = "structural";
+                if(result.changes.Any(c=>c.area=="网络")) {
+                    try { result.lad=Mcp.LadOffline.Differences(before,after); }
+                    catch(ArgumentException ex) { result.warnings.Add("LAD 解析范围有限。"+ex.Message); }
+                }
             } catch (Exception ex) {
                 result.status = "unsupported"; result.changes.Clear(); result.warnings.Add("结构化对比不可用：" + ex.Message + " 请查看原始文本。");
             }

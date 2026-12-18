@@ -101,7 +101,12 @@ namespace TiaPortalSourceBridge.Web
                     var preview=(Dictionary<string,object>)record["result"];
                     if(CylinderWritePipeline.True(preview,"tool_error")||operation=="download-apply"&&!CylinderWritePipeline.True(preview,"preflight_ready"))throw new InvalidOperationException("预检未通过，禁止执行。");
                     var savedArgs=(Dictionary<string,object>)record["args"];args=PickWorkbench(savedArgs,"project_path","plc_name","instance_name","enable_simulation_support");args["confirm"]=true;args["response_mode"]="compact";
-                    if(operation=="logic-apply"){args["plan_id"]=id;args["bridge_operation_id"]=id;}else args["dry_run"]=false;
+                    if(operation=="logic-apply"){
+                        string reviewRoot=TiaPortalSourceBridge.Mcp.ChangeReview.Root(_configPath);
+                        if(TiaPortalSourceBridge.Mcp.ChangeReview.Required(reviewRoot,project,plc,false,id))
+                            TiaPortalSourceBridge.Mcp.ChangeReview.Ready(reviewRoot,project,plc,id,"tia_write_logic_patch");
+                        args["plan_id"]=id;args["bridge_operation_id"]=id;
+                    }else args["dry_run"]=false;
                     if(ActionRunner.AnyBlockingRunning)throw new InvalidOperationException("工程通道正忙，请等待当前任务完成。");
                     using(var claim=new FileStream(WorkbenchFile(id,".submitted"),FileMode.CreateNew,FileAccess.Write)){}
                     record["state"]="accepted";record["automatic_retry"]=false;SaveWorkbench(record);

@@ -48,6 +48,13 @@ internal static class OpennessSdkChecks
             Check(api.RequireType("Siemens.Engineering.SW.PlcSoftware").GetProperty("BlockGroup") != null, "PLC block group");
             if (File.Exists(Path.Combine(Path.GetDirectoryName(path), version == "V21" ? "Siemens.Engineering.WinCC.dll" : "Siemens.Engineering.Hmi.dll")))
                 Check(api.RequireType("Siemens.Engineering.Hmi.HmiTarget") != null, "classic HMI module");
+            if (version == "V17" || version == "V21")
+            {
+                var provider=api.RequireType("Siemens.Engineering.Online.OnlineProvider");
+                var state=provider.GetProperty("State");
+                Check(state!=null && state.CanRead, "online state read");
+                Check(Enum.IsDefined(state.PropertyType,"Online") && Enum.IsDefined(state.PropertyType,"Offline"),"online/offline states");
+            }
             if (version == "V17")
             {
                 string other = OpennessSdk.FindInstalled("V18");

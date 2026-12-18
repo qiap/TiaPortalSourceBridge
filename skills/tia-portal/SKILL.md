@@ -16,6 +16,11 @@ Use the existing TIA Portal Source Bridge runtime to carry out the user's engine
 - Connect with `tia_connect` when required. Pass the full `project_path` on engineering calls that accept it, along with the exact `plc_name`, HMI identity, group path, or software unit scope where applicable. Do not infer a write target from whichever dashboard tab is active.
 - Use the unified entry point for V17 and V21. It routes V21 projects to a separate engine. Do not assume that a tool or simulation feature available in one engine exists in the other.
 
+## Online read-only analysis
+
+- When supported, request auto with tia_read_block or tia_read_blocks_batch. Check source_kind, indexed_utc, freshness and item-level errors. An index_cache result is for analysis only. Use explicit live for write baselines. Do not change monitoring mode or retry compilation to obtain a snapshot.
+- Use tia_online_status to check the independent read-only session and the approved endpoint. If available, tia_online_diagnose pairs a path-bound snapshot with samples for an explicit session_id and expected_target. Check quality and timestamps separately. Do not infer matching CPU code, same-scan consistency or actuator feedback from a cached source and process-image values.
+
 ## Analyze with bounded context
 
 1. Inspect the connection's `index_status`. If no index exists and the task needs project exploration, use `tia_build_project_index` with `detail_level="catalog"` to establish the directory first.

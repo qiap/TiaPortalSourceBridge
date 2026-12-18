@@ -19,7 +19,7 @@
   const categories = {all:'全部',running:'执行中',completed:'成功',failed:'失败',attention:'需关注'};
   const belongs = (t,key) => key==='all' || (key==='running' ? active(t) :
     key==='attention' ? ['warning','cancelled','unknown','waiting'].includes(t.status) : t.status===key);
-  const matches = (t,q) => !q || [t.action,names[t.action],t.target,t.source,t.message,t.operation_id,labels[t.status]].join(' ').toLowerCase().includes(q);
+  const matches = (t,q) => !q || [t.action,names[t.action],t.target,t.source,t.message,t.operation_id,labels[t.status],t.next_action,...workflowStages(t).map(s=>s.label)].join(' ').toLowerCase().includes(q);
   if (tabs) {
     for (const [key,label] of Object.entries(categories)) {
       const b=document.createElement('button');
@@ -32,6 +32,39 @@
     search.addEventListener('input',render);
   }
   // Keep long fields available in place without widening the table.
+  const stageNames={preflight:'预检',write:'写入',compile:'编译',readback:'回读',save:'保存',download:'仿真下载',behavior:'运行行为'};
+  const states={passed:'通过',warning:'有警告',failed:'失败',unknown:'待核实',different:'不一致',partial:'部分完成',
+    rolled_back:'已回滚',not_run:'未执行',unverified:'未验证',skipped:'已跳过',syntax_only:'仅语法',snapshot_only:'仅快照'};
+  function workflowStages(task) {
+    if(!task.stages) return [];
+    return Object.keys(stageNames).filter(k=>Object.hasOwn(states,task.stages[k])).map(k=>{
+      const status=task.stages[k];
+      const text=status==='passed' && ['write','save','download'].includes(k)?'完成':states[status];
+      const review=['failed','different','partial','rolled_back','warning'].includes(status);
+      return {label:stageNames[k]+' '+text,status,review};
+    });
+  }
+  function showWorkflow(cell,task) {
+    const items=workflowStages(task);
+    if(!items.length) return;
+    const info=document.createElement('details'), title=document.createElement('summary'), body=document.createElement('div');
+    info.className='workflow-evidence';
+    const problem=items.find(s=>s.review);
+    const summary=problem || items.find(s=>['passed','skipped','syntax_only','snapshot_only'].includes(s.status));
+    title.textContent='阶段详情 · '+(task.status==='unknown'?'结果待确认':summary?.label||'待核实');
+    if(problem || task.status==='unknown') title.className='needs-review';
+    const list=document.createElement('ul');
+    for(const item of items) {
+      const badge=document.createElement('li');
+      badge.textContent=item.label;
+      badge.className=item.review?'needs-review':item.status==='passed'?'ok':'';
+      list.appendChild(badge);
+    }
+    body.appendChild(list);
+    if(task.next_action) body.appendChild(document.createTextNode(task.next_action));
+    info.append(title,body);
+    cell.appendChild(info);
+  }
   function expandable(td,short,full) {
     if (!full || short===full) return;
     const d=document.createElement('details'), label=document.createElement('summary'), text=document.createElement('div');
@@ -116,6 +149,7 @@
       if (active(t)) timers.push({elapsed, start});
       const messageCell = cell(t.message || '—');
       if(tabs && t.message?.length>46) expandable(messageCell,t.message.slice(0,40)+'…',t.message);
+      showWorkflow(messageCell,t);
       if (t.operation_id) {
         const link = document.createElement('button'); link.type = 'button'; link.className = 'btn btn-sm';
         link.textContent = '查看操作详情'; link.style.marginLeft = '8px';

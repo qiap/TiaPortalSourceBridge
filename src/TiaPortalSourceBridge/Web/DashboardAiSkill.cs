@@ -103,10 +103,29 @@ namespace TiaPortalSourceBridge.Web
 
     internal sealed partial class WebServer
     {
+        private static readonly object CatalogLock = new object();
+        internal static string SaveClientCatalog(string configPath,string revision,string selected)
+        {
+            var options=Mcp.AgentOptions.Parse(selected);
+            if (options.Setting!=selected) throw new ArgumentException("清单配置无效。");
+            lock(CatalogLock) {
+                var path=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configPath)),Mcp.AgentOptions.SettingsFile);
+                if (Mcp.AgentOptions.Load(configPath).Setting!=revision)
+                    throw new InvalidOperationException("其他页面已更改清单，请刷新安装状态。");
+                var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try {
+                    File.WriteAllText(temp,selected,new System.Text.UTF8Encoding(false));
+                    if (File.Exists(path)) File.Replace(temp,path,null); else File.Move(temp,path);
+                } finally { if(File.Exists(temp)) File.Delete(temp); }
+                return Mcp.AgentOptions.Load(configPath).Setting;
+            }
+        }
+
         private bool HandleAiSkill(HttpListenerContext context,string path)
         {
             bool register=path=="/api/io/ai-skill/register-mcp";
-            if(!register && path!="/api/io/ai-skill/status" && path!="/api/io/ai-skill/install")return false;
+            bool catalog=path=="/api/io/ai-skill/catalog";
+            if(!register && !catalog && path!="/api/io/ai-skill/status" && path!="/api/io/ai-skill/install")return false;
             var req=context.Request;var res=context.Response;res.Headers["Cache-Control"]="no-store";
             bool read=path.EndsWith("/status",StringComparison.Ordinal);
             if(req.HttpMethod!=(read?"GET":"POST")){SendJson(res,405,new{error="请求方法无效。"});return true;}
@@ -122,11 +141,17 @@ namespace TiaPortalSourceBridge.Web
                     CodexMcpRegistration mcp;
                     try {mcp=CodexMcpRegistration.Inspect(get("codex"));}
                     catch(Exception ex){mcp=new CodexMcpRegistration{state="error",hint=ex.Message};}
-                    SendJson(res,200,new {clients=rows,mcp_config=new {mcpServers=servers},codex_mcp=mcp});return true;
+                    SendJson(res,200,new {clients=rows,catalog=Mcp.AgentOptions.Load(_configPath).Setting,mcp_config=new {mcpServers=servers},codex_mcp=mcp});return true;
                 }
                 if(req.ContentLength64<0 || req.ContentLength64>4096 || !(req.ContentType??"").StartsWith("application/json",StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("请从看板选择客户端安装技能。");
                 var args=RequestJson().Deserialize<Dictionary<string,object>>(ReadBody(req));
+                if(catalog) {
+                    if(args==null || args.Count!=2 || !args.ContainsKey("catalog") || !args.ContainsKey("revision"))
+                        throw new ArgumentException("需要工具清单及已读取的版本。");
+                    SendJson(res,200,new{catalog=SaveClientCatalog(_configPath,Text(args,"revision"),Text(args,"catalog"))});
+                    return true;
+                }
                 if(args==null || args.Count!=2 || !args.ContainsKey("client") || !args.ContainsKey("revision"))throw new ArgumentException("需要客户端和已读取的版本。");
                 if(register) {
                     if(Text(args,"client")!="codex")throw new ArgumentException("仅支持注册到 Codex。");

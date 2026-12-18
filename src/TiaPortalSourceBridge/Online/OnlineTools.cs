@@ -23,7 +23,7 @@ namespace TiaPortalSourceBridge.Online
         public uint EffectiveTestSignature { get { return TestSignature != 0 ? TestSignature : 0x4F503237u; } }
     }
 
-    internal sealed class OnlineTools : IDisposable
+    internal sealed partial class OnlineTools : IDisposable
     {
         private readonly object gate=new object();
         // Serialize complete commands, including stopping a watch/lease outside the data lock.
@@ -34,33 +34,6 @@ namespace TiaPortalSourceBridge.Online
         private readonly JavaScriptSerializer json=new JavaScriptSerializer {MaxJsonLength=32*1024*1024};
         private S7Connection connection;
         private OnlineProfile profile;
-        private sealed class ReadItem { internal string Name; internal OnlineTag Tag; internal PlcAddress Address; }
-        private sealed class ReadGroup { internal int StartIndex, EndIndex, Db, Offset, Length; }
-        private sealed class ReadPlan { internal ReadItem[] Items; internal ReadGroup[] Groups; }
-        // Bounded per-session cache. Keys preserve requested spelling and order for response compatibility.
-        private readonly Dictionary<string, ReadPlan> readPlans = new Dictionary<string, ReadPlan>(StringComparer.Ordinal);
-        private ReadPlan Plan(string[] names)
-        {
-            string key = string.Concat(names.Select(n => n.Length + ":" + n));
-            ReadPlan plan;
-            if (readPlans.TryGetValue(key, out plan)) return plan;
-            var items = names.Select(n => new ReadItem { Name = n, Tag = Resolve(n) }).ToArray();
-            foreach (var item in items) item.Address = PlcAddress.Parse(item.Tag.Address, item.Tag.Type);
-            items = items.OrderBy(v => v.Address.Db).ThenBy(v => v.Address.Offset).ToArray();
-            var groups = new List<ReadGroup>();
-            for (int i = 0; i < items.Length;)
-            {
-                int end = i + 1, start = items[i].Address.Offset, limit = start + items[i].Address.Size, db = items[i].Address.Db;
-                while (end < items.Length && items[end].Address.Db == db && items[end].Address.Offset + items[end].Address.Size - start <= 200)
-                { limit = Math.Max(limit, items[end].Address.Offset + items[end].Address.Size); end++; }
-                groups.Add(new ReadGroup { StartIndex = i, EndIndex = end, Db = db, Offset = start, Length = limit - start });
-                i = end;
-            }
-            plan = new ReadPlan { Items = items, Groups = groups.ToArray() };
-            if (readPlans.Count >= 32) readPlans.Clear();
-            readPlans.Add(key, plan);
-            return plan;
-        }
         private string transportName,ip,targetMode,sessionId;
         private int rack,slot;
         private bool writesEnabled;
@@ -89,7 +62,7 @@ namespace TiaPortalSourceBridge.Online
         private static string[] Names(Dictionary<string,object> args)
         {
             var values=Value(args,"names") as IEnumerable;
-            if(values==null || values is string)throw new ArgumentException("names must be an array of profile tag names or DB addresses.");
+            if(values==null || values is string)throw new ArgumentException("Expected a list of tag names or DB/I/Q/M addresses.");
             var result=values.Cast<object>().Select(Convert.ToString).ToArray();
             if(result.Length<1||result.Length>128||result.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=result.Length)throw new ArgumentException("Provide 1..128 unique names.");
             return result;
@@ -118,6 +91,7 @@ namespace TiaPortalSourceBridge.Online
                 if(name=="tia_online_status")return Result("在线通信状态",Status());
                 if(name=="tia_online_watch_read")return Result("采样记录（不能证明捕获了所有扫描周期或快速工步）",Map("watch",WatchState(),"events",events.Skip(Math.Max(0,events.Count-NumberBounded(args,"limit",50,1,500))).ToArray()));
                 EnsureConnected();
+                if(name=="tia_online_diagnose")return DiagnosticSample(args);
                 if(name=="tia_online_read") {var read=Read(Names(args));return Result("在线采样；多组数据可能来自不同扫描周期。",read,!(bool)read["complete"]);}
                 if(name=="tia_online_graph_status")return GraphStatus();
                 if(name=="tia_online_trace_read")return TraceRead(args);
@@ -130,8 +104,7 @@ namespace TiaPortalSourceBridge.Online
         {
             Disconnect();
             string profilePath=Text(args,"profile_path",Path.Combine(root,"profiles","op270.json"));
-            profile=json.Deserialize<OnlineProfile>(File.ReadAllText(profilePath,System.Text.Encoding.UTF8));
-            ValidateProfile(profile);
+            profile=ReadProfile(args,profilePath);
             ip=Text(args,"ip",profile.Ip); System.Net.IPAddress parsed;
             if(!System.Net.IPAddress.TryParse(ip,out parsed)||parsed.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork)throw new ArgumentException("An explicit IPv4 address is required.");
             rack=NumberBounded(args,"rack",profile.Rack,0,7);slot=NumberBounded(args,"slot",profile.Slot,0,31);
@@ -172,8 +145,8 @@ namespace TiaPortalSourceBridge.Online
             foreach(var tag in p.Tags)
             {
                 if(string.IsNullOrWhiteSpace(tag.Name)||!names.Add(tag.Name))throw new ArgumentException("Profile tag names must be nonempty and unique.");
-                var a=PlcAddress.Parse(tag.Address,tag.Type);
-                if(tag.TestWritable&&(a.Db!=expectedTestDb||!a.Type.Equals("Bool",StringComparison.OrdinalIgnoreCase)||a.Offset<4||a.Offset>7))throw new ArgumentException("Test writes are limited to Bool fields in DB"+expectedTestDb+" bytes 4..7. No direct I/O, safety, mode, or GRAPH internal writes.");
+                var a=PlcAddress.ParseRead(tag.Address,tag.Type);
+                if(tag.TestWritable&&(a.Area!=0x84||a.Db!=expectedTestDb||!a.Type.Equals("Bool",StringComparison.OrdinalIgnoreCase)||a.Offset<4||a.Offset>7))throw new ArgumentException("Test writes are limited to Bool fields in DB"+expectedTestDb+" bytes 4..7. No direct I/O, safety, mode, or GRAPH internal writes.");
             }
         }
         private static int NumberBounded(Dictionary<string,object> args,string name,int fallback,int min,int max)
@@ -182,7 +155,7 @@ namespace TiaPortalSourceBridge.Online
         {
             OnlineTag tag=profile.Tags.FirstOrDefault(t=>t.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
             if(tag!=null)return tag;
-            var a=PlcAddress.Parse(name,null);return new OnlineTag{Name=name,Address=a.Text,Type=a.Type};
+            var a=PlcAddress.ParseRead(name,null);return new OnlineTag{Name=name,Address=a.Text,Type=a.Type};
         }
         private void EnsureConnected(){if(connection==null)throw new InvalidOperationException("Call tia_online_connect first; Openness connection is separate.");}
         private Dictionary<string,object> Read(string[] names)
@@ -190,32 +163,6 @@ namespace TiaPortalSourceBridge.Online
             return ReadCore(names, CancellationToken.None);
         }
 
-        private Dictionary<string,object> ReadCore(string[] names, CancellationToken cancel)
-        {
-            var plan=Plan(names);var requests=plan.Items;
-            var values=new Dictionary<string,object>();bool complete=true;
-            string started=Stamp();
-            foreach(var group in plan.Groups)
-            {
-                int i=group.StartIndex,end=group.EndIndex,start=group.Offset,db=group.Db,limit=start+group.Length;
-                cancel.ThrowIfCancellationRequested();
-                try
-                {
-                    byte[] bytes=connection.Read(db,start,limit-start);string timestamp=Stamp();
-                    for(int j=i;j<end;j++)values[requests[j].Name]=Map("value",requests[j].Address.Decode(bytes,requests[j].Address.Offset-start),"quality","good","timestamp_utc",timestamp,"address",requests[j].Tag.Address,"type",requests[j].Tag.Type);
-                    lastRead=DateTime.UtcNow;
-                }
-                catch(Exception ex)
-                {
-                    complete=false;lastError=ex.Message;
-                    for(int j=i;j<end;j++)values[requests[j].Name]=Map("value",null,"quality","bad","timestamp_utc",Stamp(),"address",requests[j].Tag.Address,"error",ex.Message);
-                    // Protocol/transport errors must not leave a poisoned stream in service.
-                    if(!(ex is IOException)||!ex.Message.StartsWith("ReadVar item error",StringComparison.Ordinal))
-                    {Disconnect();for(int j=end;j<requests.Length;j++)values[requests[j].Name]=Map("value",null,"quality","bad","timestamp_utc",Stamp(),"error","Connection closed after communication failure.");break;}
-                }
-            }
-            return Map("started_utc",started,"completed_utc",Stamp(),"complete",complete,"atomic_across_groups",false,"values",values);
-        }
         private object GraphStatus()
         {
             string[] names={"graph.step","graph.hmi_step","graph.active","graph.auto","graph.manual","graph.error","mode.station_to_home","mode.auto_initial","graph.init_done","io.auto_selector"};
@@ -404,7 +351,7 @@ namespace TiaPortalSourceBridge.Online
         private void AppendEvent(object entry)
         {File.AppendAllText(watchFile,json.Serialize(entry)+Environment.NewLine);events.Enqueue(entry);while(events.Count>500)events.Dequeue();changes++;}
         private object WatchState(){return Map("watch_id",watchId,"running",watchRunning,"samples",samples,"events",changes,"file",watchFile,"names",watchNames,"capture","sampled_changes","may_miss_fast_steps",true);}
-        private object Status(){return Map("connected",connection!=null,"transport",transportName,"target",ip,"rack",rack,"slot",slot,"target_mode_operator_supplied",targetMode,"session_id",sessionId,"connected_at_utc",connection==null?null:connectedAt.ToString("o"),"last_successful_read_utc",lastRead==DateTime.MinValue?null:lastRead.ToString("o"),"simulation_writes_enabled",connection!=null&&writesEnabled,"test_lease_expires_utc",leaseUntil==DateTime.MinValue?null:leaseUntil.ToString("o"),"profile",profile,"last_error",lastError,"watch",WatchState(),"limitations",new[]{"Standard absolute DB access only; optimized DBs are not supported by this driver.","No forcing, program download, CPU mode control, direct output write, or safety bypass.","Hardware and TCP sessions are read-only.","Target simulation classification requires operator confirmation; not automatically proven."});}
+        private object Status(){return Map("connected",connection!=null,"transport",transportName,"target",ip,"rack",rack,"slot",slot,"target_mode_operator_supplied",targetMode,"session_id",sessionId,"connected_at_utc",connection==null?null:connectedAt.ToString("o"),"last_successful_read_utc",lastRead==DateTime.MinValue?null:lastRead.ToString("o"),"simulation_writes_enabled",connection!=null&&writesEnabled,"test_lease_expires_utc",leaseUntil==DateTime.MinValue?null:leaseUntil.ToString("o"),"profile",profile,"last_error",lastError,"watch",WatchState(),"limitations",new[]{"Read standard DB and I/Q/M process data only. Optimized DBs and direct peripherals are not supported.","No forcing, program download, CPU mode control, direct output write, or safety bypass.","Hardware and TCP sessions are read-only.","Target simulation classification requires operator confirmation; not automatically proven."});}
         private void Disconnect(){readPlans.Clear();if(connection!=null){try{connection.Dispose();}catch{}connection=null;}writesEnabled=false;}
         private void CancelSampling(CancellationTokenSource cancel)
         {
@@ -435,9 +382,14 @@ namespace TiaPortalSourceBridge.Online
             var names=Map("type","array","minItems",1,"maxItems",128,"items",str);
             return new[]{
                 Tool("tia_online_status","查看独立在线通道、质量、目标分类和记录状态，不读取实时变量。",Map(),new string[0],true),
-                Tool("tia_online_connect","连接普通 PLCSIM 的 S7ONLINE 或实体/Advanced 的 S7 TCP。默认只读；绝对地址仅支持标准 DB。simulation 分类必须由操作者确认。",Map("transport",Map("type","string","enum",new[]{"s7online","s7tcp"}),"ip",str,"port",integer,"rack",integer,"slot",integer,"timeout_ms",integer,"profile_path",str,"target_mode",Map("type","string","enum",new[]{"simulation","hardware"}),"enable_simulation_writes",boolean,"confirm_simulation_target",boolean),new string[0],false),
+                Tool("tia_online_connect","连接普通 PLCSIM 的 S7ONLINE 或实体/Advanced 的 S7 TCP。默认只读；支持标准 DB 和 I/Q/M 绝对地址只读。无默认点表时可凭明确 IP 和通信方式只读绝对地址。simulation 分类必须由操作者确认。",Map("transport",Map("type","string","enum",new[]{"s7online","s7tcp"}),"ip",str,"port",integer,"rack",integer,"slot",integer,"timeout_ms",integer,"profile_path",str,"target_mode",Map("type","string","enum",new[]{"simulation","hardware"}),"enable_simulation_writes",boolean,"confirm_simulation_target",boolean),new string[0],false),
                 Tool("tia_online_disconnect","关闭在线读取及采样，不停止 CPU。",Map(),new string[0],false),
-                Tool("tia_online_read","批量读取 profile 变量名或标准 DB 绝对地址；返回质量和采样时间，多组数据不是同一扫描快照。",Map("names",names),new[]{"names"},true),
+                Tool("tia_online_diagnose","将指定工程的块缓存与已连接只读会话的变量采样并列返回。先查 tia_online_status。不会连接、编译或切换模式，未验证 CPU 与快照同版。",
+                    Map("session_id",str,"expected_target",str,"project_path",str,"plc_name",Map("type","string","description","索引中 PLC 完整路径"),
+                        "group_path",str,"unit_name",str,"block_names",Map("type","array","minItems",1,"maxItems",8,"items",str),
+                        "names",names,"network_offset",integer,"network_limit",integer),
+                    new[]{"session_id","expected_target","project_path","plc_name","block_names","names"},true),
+                Tool("tia_online_read","只读变量名、标准 DB 和 I/Q/M（如 %IW44、I45.1、Q224.2、MW0）。Word 附十六进制和低位在前的位值。分组非原子。",Map("names",names),new[]{"names"},true),
                 Tool("tia_online_graph_status","读取 OP270 GRAPH 步号、HMI工步、模式和启停请求，提供基于快照的诊断提示。",Map(),new string[0],true),
                 Tool("tia_online_write_test","仅修改明确授权的仿真 DB32021 白名单 Bool 字段。enable=TRUE 时建立默认30秒、最多300秒心跳租期，到期关闭测试覆盖。校验签名、审计并回读。实体及 TCP 拒绝写入。",Map("name",str,"value",boolean,"confirm",boolean,"lease_seconds",integer),new[]{"name","value","confirm"},false),
                 Tool("tia_online_trace_read","读取专用 PLC DB32021 工步环形记录（须先安装记录块），验证版本和一致性，报告旧记录覆盖及单次调用内部瞬时步限制。",Map("limit",integer),new string[0],true),

@@ -42,6 +42,8 @@ namespace TiaPortalSourceBridge
             }
 
             string command = args[0].Trim().ToLowerInvariant();
+            if ((command=="mcp" || command=="mcp-client" || command=="mcp-dashboard-client" || command=="mcp-host")
+                && !AgentOptions.Configure(args, false, GetConfigPath(args))) return 2;
             if (!RuntimeIntegrity.CheckStartup(command)) return 2;
             if (command == "list-apis")
             {
@@ -478,7 +480,7 @@ namespace TiaPortalSourceBridge
             Console.WriteLine("  TiaPortalSourceBridge.exe keep-devices --project <副本.apXX> --plc-device <设备名> --hmi-device <设备名>");
             Console.WriteLine("  TiaPortalSourceBridge.exe mcp [--config <config.json>]");
             Console.WriteLine("  TiaPortalSourceBridge.exe mcp-host --config <mcp-config.json> [--project <Project.apXX>]");
-            Console.WriteLine("  TiaPortalSourceBridge.exe mcp-client");
+            Console.WriteLine("  TiaPortalSourceBridge.exe mcp-client [--profile full|compact] [--portal-version V16..V21]");
             Console.WriteLine("  TiaPortalSourceBridge.exe stop-mcp [--config <config.json>]");
             Console.WriteLine();
             Console.WriteLine("说明: 运行 web/看板时会自动在后台启动一个无窗口的 mcp-host（见 logs\\mcp-host.pid），");

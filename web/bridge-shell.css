@@ -209,6 +209,15 @@ main :where(.task-table-wrap,.form-table-wrap,.execution-table) {font-size:13px}
 .journal-table details summary {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;list-style:none}
 .journal-table details summary:hover {color:var(--primary);text-decoration:underline}
 .journal-table details[open] div{font-size:12px;color:var(--text-muted);padding-top:4px}
+#executionRows .workflow-evidence {margin-top:3px;white-space:normal;overflow-wrap:anywhere}
+#executionRows .workflow-evidence summary {cursor:pointer;color:var(--primary);font-size:12px;white-space:normal}
+#executionRows .workflow-evidence summary::before {content:'▸ ';display:inline-block;margin-right:4px}
+#executionRows .workflow-evidence[open] summary::before {transform:rotate(90deg)}
+#executionRows .workflow-evidence ul {display:flex;flex-wrap:wrap;gap:4px;margin:0 0 6px;padding:0;list-style:none}
+#executionRows .workflow-evidence li {border-radius:4px;padding:2px 5px;background:var(--wash);font-size:12px}
+#executionRows .workflow-evidence li.ok {color:var(--success);background:var(--safe-bg)}
+#executionRows .workflow-evidence .needs-review {color:var(--warning)}
+#executionRows .workflow-evidence li.needs-review {background:var(--warn-bg)}
 #executionRows .badge {display:inline-flex;align-items:center;font-size:12px;line-height:19px;gap:4px;padding-inline:6px;max-width:100%;white-space:normal}
 #executionRows .badge:before {content:"";height:6px;width:6px;flex:none;border-radius:50%;background:currentColor}
 .journal-footer,#cylinderHistory>summary {display:flex;gap:8px;flex-wrap:wrap;color:var(--text-muted);border-top:1px solid var(--card-border);font-size:12px;justify-content:space-between;padding:12px 20px}

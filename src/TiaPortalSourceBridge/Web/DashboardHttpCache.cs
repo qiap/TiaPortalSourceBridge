@@ -63,6 +63,11 @@ namespace TiaPortalSourceBridge.Web
                         WriteField(writer, task.id); WriteField(writer, task.status); WriteField(writer, task.updated);
                         WriteField(writer, task.message); WriteField(writer, task.operation_id); WriteField(writer, task.source);
                         WriteField(writer, task.action); WriteField(writer, task.target); WriteField(writer, task.started);
+                        WriteField(writer, task.next_action);
+                        writer.Write(task.stages==null ? 0 : task.stages.Count);
+                        if (task.stages!=null) foreach(var stage in task.stages) {
+                            WriteField(writer, stage.Key); WriteField(writer, Convert.ToString(stage.Value));
+                        }
                         writer.Write(task.pid); writer.Write(task.processStart);
                     }
                 }

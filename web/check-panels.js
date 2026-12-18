@@ -105,14 +105,14 @@
     if(reason)connect.append(reason);
     const status=$('monitorStatus');
     const hint=$('monitorTarget').nextElementSibling;
-    hint.textContent='仅读取标准 DB，暂不支持优化 DB。请核对实际通信地址，多个变量可能来自不同扫描周期，采样可能遗漏短脉冲。';
+    hint.textContent='可读标准 DB 和 I/Q/M，例如 %IW44、I45.1、Q224.2、MW0。暂不支持优化 DB。请核对实际通信地址，多个变量可能来自不同扫描周期，采样可能遗漏短脉冲。';
     connect.append(hint);
     const count=n('span','0 项','badge badge-blue');count.id='monitorTagCount';
     const settings=block('monitorSetup','监测变量',count);
     fields.querySelector('h4')?.remove();
     const help=tags.querySelector('summary');
     help.textContent='按行批量粘贴变量';
-    help.after(n('p','格式为「符号名称 | 标准 DB 地址 | 类型」，每行填写一个变量。','workspace-note'));
+    help.after(n('p','格式为「符号名称 | 只读地址 | 类型」，每行填写一个变量。','workspace-note'));
     settings.append(fields,tags);
     const updateCount=()=>{count.textContent=raw.value.split(/\r?\n/).filter(s=>s.trim()).length+' 项';};
     raw.addEventListener('input',updateCount);

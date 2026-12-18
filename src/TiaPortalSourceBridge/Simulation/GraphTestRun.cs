@@ -194,7 +194,13 @@ namespace TiaPortalSourceBridge.Simulation
                 var expected=string.IsNullOrWhiteSpace(c.expected_tag)?Typed(c.type,c.expected):Typed(c.type,read(c.expected_tag,c.type));
                 row["expected"]=expected;row["met"]=Equals(actual,expected);
             }
-            catch(Exception ex) { row["error"]=ex.GetBaseException().Message; }
+            catch(Exception ex)
+            {
+                // Cooperative stop may occur between the active-step and condition reads.
+                var stop=ex as OperationCanceledException;
+                if (stop!=null && stop.CancellationToken.IsCancellationRequested) throw;
+                row["error"]=ex.GetBaseException().Message;
+            }
             return row;
         }
 

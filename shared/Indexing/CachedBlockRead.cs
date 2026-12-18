@@ -43,7 +43,7 @@ namespace TiaPortalSourceBridge.Indexing
                 row["group_path"]=entry.group;row["language"]=entry.language;row["indexed_utc"]=entry.indexed_utc;
                 row["cache_state"]=state;row["content_hash"]=entry.content_hash;row["catalog_warnings"]=catalog.warnings;
                 row["last_index_error"]=entry.error;
-                row["freshness"]=state=="stale"?"known_stale":"unverified_against_live";
+                row["freshness"]=state=="stale" || state=="error" || state=="missing_content"?"known_stale":"unverified_against_live";
                 try {
                     if (!HashHexRegex.IsMatch(entry.content_hash??"")) throw new IOException("未缓存源码（"+state+"）。");
                     string sourceRoot=Path.Combine(Root,"source"),path=Path.Combine(sourceRoot,entry.content_hash+".xml");

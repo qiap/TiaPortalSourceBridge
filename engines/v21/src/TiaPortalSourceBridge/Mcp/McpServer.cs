@@ -50,7 +50,7 @@ namespace TiaPortalSourceBridge.Mcp
             var errorWriter = new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true };
             Console.SetError(errorWriter);
             Console.SetOut(errorWriter);
-            try { return Run(Console.In, _protocolOutput); }
+            try { return _projects == null ? RunProjectInput(Console.In, _protocolOutput) : Run(Console.In, _protocolOutput); }
             finally { Dispose(); }
         }
 
@@ -93,6 +93,10 @@ namespace TiaPortalSourceBridge.Mcp
             }
         }
 
+        private static bool NativeV21 { get { return true; } }
+        private IEnumerable<Dictionary<string,object>> VersionTools(string version)
+        { return ToolDefinitions().Cast<Dictionary<string,object>>(); }
+
         private void Handle(Dictionary<string, object> request)
         {
             object id = Value(request, "id");
@@ -104,13 +108,21 @@ namespace TiaPortalSourceBridge.Mcp
             {
                 return;
             }
+            AgentOptions view;
+            try {
+                view = AgentOptions.Request(request);
+                if (NativeV21) {
+                    PortalRoute.RequireMatch(view.Version,"V21");
+                    view = new AgentOptions(view.Compact,"V21");
+                }
+            } catch (ArgumentException ex) { WriteError(id,-32602,ex.Message); return; }
             if (method == "initialize")
             {
                 WriteResult(id, Dict(
                     "protocolVersion", ProtocolVersion,
                     "capabilities", Dict("tools", new Dictionary<string, object>()),
                     "serverInfo", Dict("name", "tia-portal-openness-v21", "version", ProductVersion.Release),
-                     "instructions", ProgrammingInstructions() + "\n" + "TIA Portal V21 专用 Openness / PLCSIM V8 MCP 服务。支持多个本机 .ap21/.als21 项目并行保持独立 STA 后台连接。先用 tia_connect(project_path) 连接，用 tia_list_connections 查看。常用查找和读取入口由服务端先查索引，返回 index_context 和 _meta.project_index.index_used。AI 分析时先查看这些证据；索引缺失/失败不能当作已检索。工程分析优先：先查看 tia_connect 返回的 index_status；新工程调用 tia_build_project_index 建立目录，再用 tia_get_task_context 获取相关对象，或直接调用 V21 原生 tia_query_cross_references 查询精确读写交叉引用与未使用符号。V21 代码读写推荐优先使用 SimaticSD 文档工具（tia_read_document / tia_import_document / tia_import_documents_batch，原生支持 SCL/LAD/FBD/STL/DB/UDT 的 .s7dcl 与多语言 .s7res），复杂多块 XML 使用 tia_import_blocks_batch（自动启用 SWImportOptions 并在单事务内原子提交，失败自动回滚）。支持 Software Units（通过 tia_list_software_units 查看并在各工具传 unit_name）与无头 WinCC Unified 读取/编译（tia_read_unified_hmi / tia_compile_unified_hmi）。支持 response_mode=compact 减少重复体积。所有写入操作均包裹在 Openness V21 ExclusiveAccess + Transaction 中，默认备份原对象，不自动保存、绝不连接物理 PLC 下载；导入与保存必须 confirm=true。"));
+                     "instructions", CatalogInstructions(view) + ProgrammingInstructions() + "\n" + "TIA Portal V21 专用 Openness / PLCSIM V8 MCP 服务。支持多个本机 .ap21/.als21 项目并行保持独立 STA 后台连接。先用 tia_connect(project_path) 连接，用 tia_list_connections 查看。常用查找和读取入口由服务端先查索引，返回 index_context 和 _meta.project_index.index_used。AI 分析时先查看这些证据；索引缺失/失败不能当作已检索。工程分析优先：先查看 tia_connect 返回的 index_status；新工程调用 tia_build_project_index 建立目录，再用 tia_get_task_context 获取相关对象，或直接调用 V21 原生 tia_query_cross_references 查询精确读写交叉引用与未使用符号。V21 代码读写推荐优先使用 SimaticSD 文档工具（tia_read_document / tia_import_document / tia_import_documents_batch，原生支持 SCL/LAD/FBD/STL/DB/UDT 的 .s7dcl 与多语言 .s7res），复杂多块 XML 使用 tia_import_blocks_batch（自动启用 SWImportOptions 并在单事务内原子提交，失败自动回滚）。支持 Software Units（通过 tia_list_software_units 查看并在各工具传 unit_name）与无头 WinCC Unified 读取/编译（tia_read_unified_hmi / tia_compile_unified_hmi）。支持 response_mode=compact 减少重复体积。所有写入操作均包裹在 Openness V21 ExclusiveAccess + Transaction 中，默认备份原对象，不自动保存、绝不连接物理 PLC 下载；导入与保存必须 confirm=true。"));
                 return;
             }
             if (method == "ping")
@@ -120,7 +132,7 @@ namespace TiaPortalSourceBridge.Mcp
             }
             if (method == "tools/list")
             {
-                WriteResult(id, Dict("tools", ToolDefinitions()));
+                WriteResult(id, Dict("tools", PublishedTools(view)));
                 return;
             }
             if (method == "tools/call")
@@ -130,10 +142,10 @@ namespace TiaPortalSourceBridge.Mcp
                     ?? new Dictionary<string, object>();
                 using (var metrics = OperationMetrics.Begin())
                 {
-                    var result = ExecuteLoggedTool(name, arguments);
+                    var result = AgentDispatch(view,ref name,ref arguments);
                     if (StringArg(arguments, "response_mode") == "compact") CompactResponse(result);
-                        ToolTextSummary.Apply(name, arguments, result);
-                        AddProgrammingGuidance(name,result);
+                    if (!IsDiscovery(name) || Equals(Value(result,"isError"),true)) ToolTextSummary.Apply(name, arguments, result);
+                    AddProgrammingGuidance(name,result);
                     metrics.Attach(result);
                     WriteResult(id, result);
                 }
@@ -166,10 +178,12 @@ namespace TiaPortalSourceBridge.Mcp
             if (CanUseSnapshot(name,args)) return ReadSnapshot(name,args);
             _knownTools = new HashSet<string>(ToolDefinitions().Cast<Dictionary<string, object>>().Select(t => Convert.ToString(t["name"])), StringComparer.Ordinal);
             if (!_knownTools.Contains(name)) throw new ArgumentException("未知或当前配置已禁用的工具：" + name);
+            if (name=="tia_test_lad" || name=="tia_get_change_review") return ReviewQuery(name,args);
             if (name == "tia_get_programming_preferences") return ReadProgrammingPreferences();
             if (name == "tia_list_process_library" || name == "tia_read_process_library" || name == "tia_render_process_template")
                 return CallProcessLibraryTool(name, args);
             if (IsAlarmTool(name)) return CallAlarmTool(name, args);
+            if (name=="tia_online_diagnose") return DiagnoseOnline(args);
             if (name.StartsWith("tia_online_", StringComparison.Ordinal))
                 return (Dictionary<string, object>)_online.Call(name, args);
             if (SimulationTools.IsSimulationTool(name) && name != "tia_simulation_download")
@@ -620,8 +634,9 @@ namespace TiaPortalSourceBridge.Mcp
                     return ToolResult("程序块组整理完成；未保存、未改块内容、未下载。", false, result);
                 }
                 if (IsBlockSnapshotRead(name))
-                    return ReadLiveBlocks(name,args,config,
-                        blockName => ops.Read(blockName, StringArg(args,"group_path"), unitName, stripDocInfo),
+                    return ReadEngineeringBlocks(name,args,config,plc,
+                        blockName => ops.FindSingleBlockFast(blockName, StringArg(args,"group_path"),unitName),
+                        block => ops.Export(block.Item,stripDocInfo),
                         blockName => { string extension,group;string source=ops.ReadSource(blockName,StringArg(args,"group_path"),out extension,out group,unitName);return Dict("source",source,"extension",extension,"group_path",group); });
                 if (name == "tia_read_source")
                 {
@@ -670,6 +685,8 @@ namespace TiaPortalSourceBridge.Mcp
                     using (OperationMetrics.Measure("graph_patch")) GraphEditor.Patch(doc, StringArg(args, "patches_json"));
                     string afterHash = GraphEditor.Fingerprint(doc);
                     bool changed = beforeHash != afterHash;
+                    var review=ChangeReview.Graph(ChangeReview.Root(_configPath),session.GetProjectPath(),plc.DisplayName,args,
+                        beforeHash,afterHash,backupMode,mode,snapshot.Xml,doc.OuterXml,dryRun);
                     object imported = snapshot.Entry.Item;
                     string backup = "";
                     Dictionary<string, object> result;
@@ -682,6 +699,7 @@ namespace TiaPortalSourceBridge.Mcp
                     var data = (Dictionary<string, object>)result["structuredContent"];
                     data["dry_run"] = dryRun; data["changed"] = changed; data["imported"] = !dryRun && (changed || !BoolArg(args, "skip_unchanged", true));
                     data["backup_mode"] = backupMode; data["before_hash"] = beforeHash; data["after_hash"] = afterHash;
+                    if(review!=null) data["review"]=review;
                     data["graph"] = GraphEditor.Inspect(doc, false);
                     if (BoolArg(args, "include_xml", false)) data["xml"] = doc.OuterXml;
                     return result;
@@ -943,6 +961,7 @@ namespace TiaPortalSourceBridge.Mcp
                 throw new InvalidOperationException("已连接其他工程 (" + _sessionPath + ")；请先调用 tia_disconnect，再连接新项目。");
             _session = OpennessSession.Open(config);
             _sessionPath = config.ProjectPath;
+            BeginMaintenance(config);
             _loadedVersion = _session.Api.LoadedPortalVersion;
             return _session;
         }
@@ -959,6 +978,7 @@ namespace TiaPortalSourceBridge.Mcp
 
         private void ResetSessionOnly()
         {
+            ResetMaintenance();
             if (_session != null)
             {
                 try { _session.Dispose(); }
@@ -1044,44 +1064,6 @@ namespace TiaPortalSourceBridge.Mcp
             return enumerable.Cast<object>().Select(x => Convert.ToString(x ?? "").Trim()).Where(s => s.Length > 0).ToArray();
         }
 
-        private static string GetToolProfile(string name)
-        {
-            if (name == "tia_list_process_library" || name == "tia_read_process_library" || name == "tia_render_process_template")
-                return "process_library";
-            if (name == "tia_connection_status" || name == "tia_list_connections" || name == "tia_disconnect_all"
-                || name == "tia_disconnect" || name == "tia_connect" || name == "tia_list_open_projects"
-                || name == "tia_list_plcs" || name == "tia_save_project")
-                return "core";
-            if (name == "tia_read_document" || name == "tia_read_documents_batch"
-                || name == "tia_import_document" || name == "tia_import_documents_batch")
-                return "simaticsd";
-            if (name == "tia_list_software_units")
-                return "units";
-            if (name == "tia_query_cross_references")
-                return "xref";
-            if (name == "tia_generate_graph" || name == "tia_read_graph_model" || name == "tia_update_graph"
-                || name == "tia_write_graph" || name == "tia_read_graph" || name == "tia_patch_graph")
-                return "graph";
-            if (name == "tia_read_unified_hmi" || name == "tia_compile_unified_hmi")
-                return "unified";
-            if (name == "tia_generate_hmi_configuration" || name == "tia_read_hmi_configuration" || name == "tia_write_hmi_configuration"
-                || name == "tia_compile_hmi" || name == "tia_list_hmi_text_lists" || name == "tia_read_hmi_text_list"
-                || name == "tia_import_hmi_text_list" || IsAlarmTool(name))
-                return "hmi";
-            if (name == "tia_read_hardware_configuration" || name == "tia_apply_hardware_configuration"
-                || name == "tia_compile_hardware_configuration" || name == "tia_search_hardware_catalog")
-                return "hardware";
-            if (name == "tia_export_aml" || name == "tia_import_aml")
-                return "cax";
-            if (name.StartsWith("tia_simulation_", StringComparison.Ordinal))
-                return "simulation";
-            if (name.StartsWith("tia_online_", StringComparison.Ordinal))
-                return "online";
-            if (IsIndexTool(name))
-                return "index";
-            return "plc";
-        }
-
         private object[] ToolDefinitions()
         {
             Dictionary<string, object> project = StringProperty("TIA Portal V21 项目文件完整路径（.ap21 或多用户本地会话 .als21）。只管理一个项目时可省略；管理多个项目时必须明确指定，禁止默认切换目标。");
@@ -1096,6 +1078,7 @@ namespace TiaPortalSourceBridge.Mcp
                 "description", "备份策略：required（默认，备份失败则停止写入）；skip（明确跳过备份）。");
             object[] allTools = new object[]
             {
+                LadTestTool(), ApprovalQueryTool(),
                 Tool("tia_get_programming_preferences", "读取控制中心保存的新程序默认语言和代码组织偏好。每个新任务可重新读取，无需连接工程。", ObjectSchema(), true, false, true),
                 Tool("tia_list_process_library", "检索本地 V21 工艺模板与知识库目录，不连接博途。按 id 读取详情，再渲染模板。",
                     ObjectSchema(Property("kind", StringProperty("all/template/knowledge；默认 all")), Property("query", StringProperty("目录关键词，空格分隔；例如 SimaticSD、SCL、FB")),
@@ -1223,7 +1206,7 @@ namespace TiaPortalSourceBridge.Mcp
                     Property("group_names_json", StringProperty("需补齐的直属组名称JSON数组")), Property("confirm", BooleanProperty("确认整理离线工程的组"))), false, false, true),
                 Tool("tia_read_block", "读取单个程序块的 SimaticML XML（支持 V21 FlgNet/v5 与 strip_document_info 纯净导出）。", ObjectSchema(new[] { "block_name" },
                     Property("project_path", project), Property("plc_name", plc), Property("unit_name", unitProp), Property("block_name", StringProperty("程序块名称（大小写不敏感）")),
-                    Property("read_mode",StringProperty("live（默认）或 cache；缓存只用于分析，不作为写入基准")),
+                    Property("read_mode",StringProperty("auto 默认离线读工程、在线读快照。live 强制读工程，cache 只读快照，快照不能作为写入基准")),
                     Property("format",StringProperty("xml（默认）或 readable（带原文锚点的结构化接线视图）")),
                     Property("network_offset",Dict("type","integer","minimum",0)),Property("network_limit",Dict("type","integer","minimum",1,"maximum",20)),
                     Property("group_path", StringProperty("可选组路径，用 / 分隔；提供后可极速直达查找。")),
@@ -1280,6 +1263,8 @@ namespace TiaPortalSourceBridge.Mcp
                         Property("block_name", StringProperty("现有 GRAPH FB 名称")), Property("group_path", StringProperty("已知组路径；/ 表示根组")),
                         Property("patches_json", StringProperty("有序补丁数组：set_attribute/set_text/replace_xml/append_xml/insert_before/insert_after/remove；XPath 使用 g 命名空间。")),
                         Property("expected_hash", StringProperty("可选：读取时返回的 graph_hash；内容已变化则拒绝写入")),
+                        Property("require_approval", BooleanProperty("预检时提交本机看板人工审批，执行时保留此参数。")),
+                        Property("review_id", StringProperty("执行时使用预览返回的 review.id，且必须保留 expected_hash。")),
                         Property("dry_run", BooleanProperty("默认 true；false 且 confirm=true 才写入")),
                         Property("skip_unchanged", BooleanProperty("默认 true；补丁后内容不变则跳过导入和编译")),
                         Property("include_xml", BooleanProperty("返回修改后的完整 XML，默认 false")),

@@ -9,7 +9,11 @@ const fixture=require('./workbench-fixture.cjs');
     {client:'claude',state:'installed',revision:'current',path:'fixture/claude/skills/tia-portal'}
   ];
   const f=await fixture(({route,body})=>{
-    if(route==='/api/io/ai-skill/status')return {clients:rows,codex_mcp:{state:'missing',path:'fixture/config.toml',revision:'cfg'}};
+    if(route==='/api/io/ai-skill/status')return {clients:rows,catalog:'full:auto',codex_mcp:{state:'missing',path:'fixture/config.toml',revision:'cfg'}};
+    if(route==='/api/io/ai-skill/catalog'){
+      assert.deepEqual(body,{revision:'full:auto',catalog:'compact:V17'});
+      return {catalog:body.catalog};
+    }
     if(route==='/api/io/ai-skill/register-mcp'){
       assert.deepEqual(body,{client:'codex',revision:'cfg'});
       return {state:'registered',path:'fixture/config.toml',backup:'fixture/config.bak'};
@@ -26,6 +30,15 @@ const fixture=require('./workbench-fixture.cjs');
     const register=f.page.locator('#codexMcpRegister');
     await f.page.locator('#aiSkillMessage').getByText(/尚未安装/).waitFor();
     assert.equal(await register.isVisible(),false);
+    const profile=f.page.locator('#catalogProfile'),apply=f.page.locator('#catalogApply');
+    assert.equal(await profile.inputValue(),'full');
+    assert(await apply.isDisabled());
+    await profile.selectOption('compact');await f.page.selectOption('#catalogVersion','V17');
+    assert.match(await f.page.textContent('#catalogHelp'),/tia_find_tools/);
+    await apply.click();
+    await f.page.waitForFunction(()=>document.querySelector('#catalogFeedback').textContent.includes('已保存'));
+    assert(await apply.isDisabled());
+    assert.equal(f.calls.filter(x=>x.route.endsWith('/catalog')).length,1);
     await button.click();
     await f.page.locator('#aiSkillMessage').getByText(/已安装当前版本/).waitFor();
     assert.equal(await button.isDisabled(),true);

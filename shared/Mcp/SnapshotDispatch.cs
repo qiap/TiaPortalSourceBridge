@@ -23,6 +23,8 @@ namespace TiaPortalSourceBridge.Mcp
 
         internal bool IsSnapshotRequest(Dictionary<string,object> request)
         {
+            // A version-pinned client must pass the same outer validation as a normal tool call.
+            if (AgentOptions.Default.Version != null || request.ContainsKey(AgentOptions.Field)) return false;
             if (!Equals(Value(request,"method"),"tools/call")) return false;
             var parameters = Value(request,"params") as Dictionary<string,object>;
             try { return CanUseSnapshot(Convert.ToString(Value(parameters,"name")),Value(parameters,"arguments") as Dictionary<string,object>); }

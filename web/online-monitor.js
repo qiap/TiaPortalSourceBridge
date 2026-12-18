@@ -44,7 +44,16 @@
       row.dataset.quality=good?'good':'bad';
       const badge=node('span',good?'正常':value.quality==='good'?'值未知':value.quality||'未知');
       badge.className='badge '+(good?'badge-green':'badge-amber');
-      row.append(node('td',name),node('td',good?String(value.value):'未知'));
+      const reading=node('td',good?String(value.value):'未知');
+      if(good && value.hex){
+        reading.append(node('small',' · '+value.hex));
+        if(Array.isArray(value.bits_lsb_first)){
+          const bits=node('details');
+          bits.append(node('summary','查看位值'),node('code',value.bits_lsb_first.map((bit,i)=>i+'='+bit).join('  ')));
+          reading.append(bits);
+        }
+      }
+      row.append(node('td',name),reading);
       row.insertCell().append(badge);
       row.append(node('td',value.timestamp_utc||'—'),node('td',[value.address,value.error].filter(Boolean).join(' · ')||'—'));
     }

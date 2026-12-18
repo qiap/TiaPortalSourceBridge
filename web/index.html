@@ -686,6 +686,7 @@
   <link rel="stylesheet" href="/guide-cylinder.css">
   <link rel="stylesheet" href="/check-panels.css">
   <link rel="stylesheet" href="/user-guide.css">
+  <link rel="stylesheet" href="/change-review.css">
 </head>
 <body>
 
@@ -1230,9 +1231,9 @@
     <div id="tab-monitor" class="tab-content">
       <div class="card">
         <h3>在线只读监测</h3><p id="monitorTarget"></p>
-        <p style="color:var(--text-muted)">需要明确填写 PLC 通信地址和标准 DB 地址，并核对它们与当前工程一致。此页仅读取，不强制信号、不下载程序。暂不支持优化 DB；多个变量组可能来自不同扫描周期，采样可能遗漏短脉冲。</p>
+        <p style="color:var(--text-muted)">需要明确填写 PLC 通信地址和只读点位（标准 DB 或 I/Q/M），并核对它们与当前工程一致。此页仅读取，不强制信号、不下载程序。暂不支持优化 DB；多个变量组可能来自不同扫描周期，采样可能遗漏短脉冲。</p>
         <div class="audit-actions"><label>IPv4 <input id="monitorIp" placeholder="192.168.0.1"></label><label>机架 <input id="monitorRack" type="number" min="0" max="7" value="0" style="width:65px"></label><label>插槽 <input id="monitorSlot" type="number" min="0" max="31" value="1" style="width:65px"></label><select id="monitorTransport" aria-label="通信方式"><option value="s7online">S7ONLINE</option><option value="s7tcp">S7 TCP</option></select><select id="monitorMode" aria-label="通信目标"><option value="hardware">实际 PLC</option><option value="simulation">仿真 PLC</option></select></div>
-        <p>每行一个变量：符号名称 | 标准 DB 地址 | 类型。例如：DB_Process.Timeout | DB10.DBD4 | Time</p>
+        <p>每行一个变量：符号名称 | 只读地址 | 类型。例如：DB_Process.Timeout | DB10.DBD4 | Time</p>
         <textarea id="monitorTags" rows="5" style="width:100%;font-family:monospace" aria-label="监控变量" placeholder="DB_Process.Ready | DB10.DBX0.0 | Bool"></textarea>
         <div class="audit-actions"><button id="monitorConnect" class="btn">连接只读监测</button><button id="monitorDisconnect" class="btn" disabled>断开</button><button id="monitorRead" class="btn" disabled>读取一次</button><button id="monitorSnapshot" class="btn" disabled>归档当前参数</button></div>
         <p id="monitorStatus" role="status"></p><div id="monitorValues" style="overflow:auto"></div>
@@ -1479,6 +1480,17 @@
           <button type="button" class="btn" id="codexMcpRegister" disabled>注册 Codex MCP</button>
           <p id="codexMcpMessage" role="status" style="overflow-wrap:anywhere"></p>
         </div>
+      </section>
+      <section class="card" aria-labelledby="catalogModeTitle">
+        <div class="card-header"><span class="card-title" id="catalogModeTitle">Agent 工具清单</span></div>
+        <div class="form-grid">
+          <label class="field">客户端模式<select id="catalogProfile" disabled><option value="full">完整 · full</option><option value="compact">精简 · compact</option></select></label>
+          <label class="field">目标博途版本<select id="catalogVersion" disabled><option value="auto">自动 · 多版本</option><option>V16</option><option>V17</option><option>V18</option><option>V19</option><option>V20</option><option>V21</option></select></label>
+        </div>
+        <p class="hint" id="catalogHelp">精简模式按需发现工具。下方字典始终保留完整清单。</p>
+        <button type="button" class="btn btn-sm" id="catalogApply" disabled>保存本机清单设置</button>
+        <span id="catalogFeedback" role="status"></span>
+        <p class="hint">仅影响本机使用默认参数的 mcp-client 新连接。保存后重连 Agent。显式命令行参数优先，不更改现有客户端配置文件。</p>
       </section>
       <section class="card" id="toolCatalog" aria-labelledby="toolCatalogTitle">
         <div class="card-header">
@@ -2384,6 +2396,7 @@
   <script src="/workbench-ui.js"></script>
   <script src="/project-compare.js"></script>
   <script src="/logic-patch.js"></script>
+  <script src="/change-review.js"></script>
   <script src="/simulation-download.js"></script>
   <script src="/block-readable.js"></script>
   <script src="/trace-view.js"></script>

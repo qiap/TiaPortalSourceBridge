@@ -19,8 +19,10 @@ namespace TiaPortalSourceBridge.Mcp
         private Dictionary<string,object> LogicPlanReply(LogicPlan p)
         {
             string receipt=Path.Combine(Path.GetDirectoryName(_configPath),"logs","logic-plans",p.id+".result.json");
+            var reviewRoot=ChangeReview.Root(_configPath);
+            var review=ChangeReview.Exists(reviewRoot,p.id)?ChangeReview.Query(reviewRoot,p.project_path,p.plc_name,p.id):null;
             return ToolResult("受限修改方案：请核对触点变量及常开/常闭变化。应用前再次核对实时源码，不自动保存或下载。",false,
-                Dict("plan_id",p.id,"project_path",p.project_path,"plc_name",p.plc_name,"block_name",p.block_name,"group_path",p.group_path,"created_utc",p.created_utc,
+                Dict("review",review,"plan_id",p.id,"project_path",p.project_path,"plc_name",p.plc_name,"block_name",p.block_name,"group_path",p.group_path,"created_utc",p.created_utc,
                     "source_kind","live_export_at_preview","before_signature",p.before_signature,"after_signature",p.after_signature,"edit",p.edit,
                     "contact_before",RestrictedLogic.Describe(p.before_xml,p.edit),"contact_after",RestrictedLogic.Describe(p.after_xml,p.edit),"diff",SemanticDiff.Compare(p.before_xml,p.after_xml),
                     "execution",File.Exists(receipt)?RestrictedLogic.Json().DeserializeObject(File.ReadAllText(receipt)):null,
@@ -32,6 +34,7 @@ namespace TiaPortalSourceBridge.Mcp
             return ObjectSchema(new[]{"project_path","plc_name"},Property("project_path",StringProperty("V16–V20 工程绝对路径")),Property("plc_name",StringProperty("PLC 完整路径")),
                 Property("block_name",StringProperty("预览时必填：现有 LAD 块或 GRAPH FB")),Property("group_path",StringProperty("精确组路径，根组用 /")),
                 Property("edit_json",StringProperty("预览时必填：{compile_unit_id,contact_uid,scope,components:[成员名...],negated:true/false}。GRAPH 改用 {sequence_index:从0开始的序号,transition:转换编号,contact_uid,...}。components/scope 或 negated 至少提供一种；不支持数组、间接寻址和沿触点。")),
+                Property("require_approval",BooleanProperty("预检时把方案提交到看板等待本机审批。")),
                 Property("plan_id",StringProperty("可选：查询已持久保存的方案与执行结果，此时不连接博途")));
         }
         private static Dictionary<string,object> LogicApplySchema()

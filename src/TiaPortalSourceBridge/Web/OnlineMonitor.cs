@@ -59,6 +59,8 @@ namespace TiaPortalSourceBridge.Web
                 args["interval_ms"]=interval;args["duration_seconds"]=duration;return Invoke("tia_online_watch_start",args);
             }
             if(action=="read"||action=="snapshot"){
+                if(action=="snapshot" && profile.Tags.Any(t=>PlcAddress.ParseRead(t.Address,t.Type).Area!=0x84))
+                    throw new InvalidOperationException("参数快照限标准 DB。I/Q/M 变量请使用只读采样或录波。");
                 var data=Invoke("tia_online_read",args);if(action=="read")return data;
                 if(!CylinderWritePipeline.True(data,"complete"))throw new InvalidOperationException("部分变量读取失败，不能保存为完整参数快照。");
                 string snapshotId=Guid.NewGuid().ToString("N");var record=new Dictionary<string,object>{{"schema",1},{"id",snapshotId},{"project_path",project},{"plc_name",plc},{"created_utc",DateTime.UtcNow.ToString("o")},{"profile",profile},{"sample",data},{"atomic",false},{"note","按明确的绝对 DB 地址读取；各组可能来自不同扫描周期。名称由用户指定，不能证明在线符号或工程版本一致。"}};

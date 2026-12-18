@@ -17,6 +17,8 @@ namespace TiaPortalSourceBridge.Mcp
         public string target { get; set; }
         public string status { get; set; }
         public string message { get; set; }
+        public Dictionary<string,object> stages { get; set; }
+        public string next_action { get; set; }
         public string started { get; set; }
         public string updated { get; set; }
         public int pid { get; set; }
@@ -70,9 +72,21 @@ namespace TiaPortalSourceBridge.Mcp
             return log;
         }
 
+        // Only fixed status codes and local help text, never the continuation parameters.
+        private bool requiresReview, unresolved;
+        internal void SetWorkflow(Dictionary<string,object> stages, string message, bool unknown, bool attention)
+        {
+            unresolved = unknown;
+            requiresReview = attention;
+            record.stages = stages;
+            record.next_action = Limit(message, 180);
+        }
+
         internal void Update(string status, string message, bool finished)
         {
             try {
+                if (finished && unresolved) status = "unknown";
+                else if (finished && status=="completed" && requiresReview) status = "warning";
                 record.status = status;
                 record.message = Limit(message, 600);
                 record.updated = DateTime.UtcNow.ToString("o");

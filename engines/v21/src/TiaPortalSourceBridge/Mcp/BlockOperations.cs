@@ -100,10 +100,14 @@ namespace TiaPortalSourceBridge.Mcp
             }
         }
 
+        internal Action CheckForeground;
         private IEnumerable<Tuple<string, object>> Blocks(object group, string path)
         {
             foreach (object block in Api.Items(Api.Get(group, "Blocks", true)))
+            {
+                if (CheckForeground != null) CheckForeground();
                 yield return Tuple.Create(path, block);
+            }
             foreach (object child in Api.Items(Api.Get(group, "Groups", true)))
             {
                 string childName = Api.GetString(child, "Name");
@@ -116,7 +120,10 @@ namespace TiaPortalSourceBridge.Mcp
         private IEnumerable<Tuple<string, object>> Types(object group, string path)
         {
             foreach (object plcType in Api.Items(Api.Get(group, "Types", true)))
+            {
+                if (CheckForeground != null) CheckForeground();
                 yield return Tuple.Create(path, plcType);
+            }
             foreach (object child in Api.Items(Api.Get(group, "Groups", true)))
             {
                 string childName = Api.GetString(child, "Name");

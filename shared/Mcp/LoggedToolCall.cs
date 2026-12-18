@@ -39,6 +39,15 @@ namespace TiaPortalSourceBridge.Mcp
                 }
                 if (_projects == null && !string.IsNullOrWhiteSpace(project) && !snapshot) {
                     bool mutation = ProjectOperationGuard.IsMutation(name,args);
+                    // A pending/declined approval is not a mutation attempt. Keep the
+                    // existing operation ID available for the first approved submission.
+                    if(mutation && name=="tia_import_local_files") {
+                        Guid id;
+                        string root=ChangeReview.Root(_configPath);
+                        if(Guid.TryParse(StringArg(args,"bridge_operation_id"),out id) &&
+                           id!=Guid.Empty && ChangeReview.Exists(root,id.ToString("N")))
+                            ChangeReview.Ready(root,project,StringArg(args,"plc_name"),id.ToString("N"),name);
+                    }
                     operation = ProjectOperationGuard.Enter(project, name, StringArg(args,"bridge_operation_id"),mutation,
                         mutation ? ProjectOperationGuard.RequestKey(args) : null);
                 }
@@ -55,6 +64,9 @@ namespace TiaPortalSourceBridge.Mcp
                         Equals(IndexProperty(resultData, "state"), "outcome_unknown");
                     if (!uncertain) operation.Complete(Equals(Value(result, "isError"), true));
                 }
+                // Project workers format the text summary before routing the response.
+                // Attach evidence here too, but only the client-facing layer has a log.
+                AttachWorkflow(name,args,result,log);
                 if (log != null) {
                     bool failed = Equals(Value(result, "isError"), true);
                     var data = Value(result, "structuredContent") as Dictionary<string, object>;
@@ -74,9 +86,10 @@ namespace TiaPortalSourceBridge.Mcp
             } catch (Exception ex) {
                 if (operation != null && !ProjectOperationGuard.IsTransportFailure(ex)) operation.Complete(true);
                 string message = RootMessage(ex);
-                if (log != null) log.Update(ex is TimeoutException ? "unknown" : "failed", message, true);
                 var failure = ToolResult("操作失败：" + message, true, null);
                 failure["diagnostic"] = ToolTextSummary.Failure(name, args, ex, message);
+                AttachWorkflow(name,args,failure,log);
+                if (log != null) log.Update(ex is TimeoutException ? "unknown" : "failed", message, true);
                 return failure;
             } finally {
                 try { if (operation != null) operation.Dispose(); }

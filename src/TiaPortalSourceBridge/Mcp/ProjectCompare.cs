@@ -106,7 +106,7 @@ namespace TiaPortalSourceBridge.Mcp
                     var row=store.CachedBlocks(side.plc_name,side.unit_name,group.Length==0?"/":group,new[]{name})[0];
                     if(row.ContainsKey("payload")){row["xml"]=row["payload"];row.Remove("payload");}return row;
                 }
-                var response=CallTool("tia_read_block",Dict("project_path",side.project_path,"plc_name",side.plc_name,"unit_name",side.unit_name,"group_path",group.Length==0?"/":group,"block_name",name,"format","xml","response_mode","compact"));
+                var response=CallTool("tia_read_block",Dict("read_mode","live","project_path",side.project_path,"plc_name",side.plc_name,"unit_name",side.unit_name,"group_path",group.Length==0?"/":group,"block_name",name,"format","xml","response_mode","compact"));
                 var data=Value(response,"structuredContent") as Dictionary<string,object>;
                 return data??Dict("ok",false,"error",RestrictedLogic.Json().Serialize(Value(response,"content")));
             });

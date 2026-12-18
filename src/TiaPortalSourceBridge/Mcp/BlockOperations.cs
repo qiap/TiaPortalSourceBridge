@@ -627,7 +627,7 @@ namespace TiaPortalSourceBridge.Mcp
             return matches[0];
         }
 
-        internal string Export(object item)
+        internal string Export(object item, bool allowBackupCompile = false)
         {
             string file = Path.Combine(Path.GetTempPath(), "tia-block-" + Guid.NewGuid().ToString("N") + ".xml");
             try
@@ -639,6 +639,8 @@ namespace TiaPortalSourceBridge.Mcp
                 }
                 catch (Exception first)
                 {
+                    if (!allowBackupCompile || PlcAccess.State(_session, _plc) != "Offline" ||
+                        PlcAccess.OnlineError(first)) throw;
                     // TIA 会拒绝导出处于"未编译"状态的对象：刚被导入且 compile_mode=none，
                     // 或上一次编译失败，都会落到这里（错误文本只有 "Error when calling method
                     // 'Export' of type 'Siemens.Engineering.SW.Blocks.FB'"，对使用者没有信息量）。
@@ -997,7 +999,7 @@ namespace TiaPortalSourceBridge.Mcp
                                 if (!string.IsNullOrWhiteSpace(relation.group_path) && !string.Equals(relatedGroup, relation.Entry.GroupPath, StringComparison.OrdinalIgnoreCase))
                                     throw new InvalidOperationException("关联对象组与当前工程不一致：" + relation.block_name);
                                 relation.group_path = relation.Entry.GroupPath;
-                                XmlBatch.ValidateRelatedBefore(relation, Export(relation.Entry.Item));
+                                XmlBatch.ValidateRelatedBefore(relation, Export(relation.Entry.Item, true));
                             } catch (Exception ex) { relation.status = "failed"; relation.error = ex.Message; throw; }
                         }
                         relatedValidated = true;
@@ -1014,7 +1016,7 @@ namespace TiaPortalSourceBridge.Mcp
                     var version = doc.SelectSingleNode("/Document/Engineering/@version");
                     if (version != null && !string.Equals(version.Value, Api.LoadedPortalVersion, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("XML 与连接的 TIA 版本不一致。");
-                    item.Before = Export(item.Entry.Item);
+                    item.Before = Export(item.Entry.Item, true);
                     item.before_hash = XmlBatch.Hash(item.Before);
                     if (!string.IsNullOrEmpty(item.expected_hash) && !string.Equals(item.expected_hash, item.before_hash, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("原块指纹已变化，请重新读取：" + item.block_name);
@@ -1315,7 +1317,7 @@ namespace TiaPortalSourceBridge.Mcp
 
         private string Backup(object item, string name, string group, string kind, string root, string prefix = "")
         {
-            return BackupRecord.Write(root, prefix + name, Export(item), _session.GetProjectPath(),
+            return BackupRecord.Write(root, prefix + name, Export(item, true), _session.GetProjectPath(),
                 _plc.DisplayName, group, kind, name);
         }
 

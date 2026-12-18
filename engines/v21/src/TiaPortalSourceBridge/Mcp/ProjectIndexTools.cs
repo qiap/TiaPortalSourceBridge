@@ -23,7 +23,12 @@ namespace TiaPortalSourceBridge.Mcp
         private object IndexConnectionStatus(AppConfig config)
         {
             var index = Index(config);
-            try { return index.Exists ? index.BuildCatalog(w => new LiveIndexSource(_session).Catalog(true, w), false, true) : (object)new { state = "not_built", next_tool = "tia_build_project_index", detail_level = "catalog", then = "tia_get_task_context" }; }
+            try {
+                // Opening a project for diagnostics must not replace an online station's
+                // existing entries with a partial or inaccessible directory.
+                if (index.Exists && _session.GetPlcDisplayNames().Any(n =>
+                    Openness.PlcAccess.State(_session, _session.SelectPlc(n))!="Offline")) return index.Status();
+                return index.Exists ? index.BuildCatalog(w => new LiveIndexSource(_session).Catalog(true, w), false, true) : (object)new { state = "not_built", next_tool = "tia_build_project_index", detail_level = "catalog", then = "tia_get_task_context" }; }
             catch (Exception ex) { return new { state = "unavailable", error = ex.Message, next_tool = "tia_build_project_index", refresh_catalog = true }; }
         }
         private object preparedIndexContext;
@@ -96,9 +101,15 @@ namespace TiaPortalSourceBridge.Mcp
             if (_projects != null) return; // The project worker owns freshness, including unknown-outcome writes.
             bool compile = name.StartsWith("tia_compile_", StringComparison.Ordinal);
             if (!compile && !BoolArg(args, "confirm", false)) return;
+            if (name == "tia_import_local_files" && BoolArg(args, "dry_run", true)) return;
+            if (name == "tia_save_project")
+            {
+                if(projectIndex!=null && projectIndex.Exists) ScheduleIndexCheck(projectIndex,Checkpoint.Plc,new string[0]);
+                return;
+            }
             if (name == "tia_write_hmi_configuration" && BoolArg(args, "dry_run", true)) return;
             bool simulationCompile = name == "tia_simulation_download" && !BoolArg(args, "dry_run", false) && BoolArg(args, "compile_before_download", true);
-            bool mutates = compile || simulationCompile || name == "tia_save_project" || name.StartsWith("tia_import_", StringComparison.Ordinal) || name.StartsWith("tia_write_", StringComparison.Ordinal)
+            bool mutates = compile || simulationCompile || name.StartsWith("tia_import_", StringComparison.Ordinal) || name.StartsWith("tia_write_", StringComparison.Ordinal)
                 || name == "tia_update_graph" && !BoolArg(args, "dry_run", true) || name == "tia_delete_block" || name == "tia_restore_backup"
                 || name == "tia_organize_block_groups" || name == "tia_apply_hardware_configuration" && !BoolArg(args, "dry_run", true);
             if (!mutates) return;
@@ -110,6 +121,8 @@ namespace TiaPortalSourceBridge.Mcp
                 string[] affected = ExtractMutatedNames(name, args);
                 string suffix = affected != null && affected.Length > 0 ? ":" + string.Join(",", affected.Take(5)) : "";
                 index.MarkDirty(affected, name + suffix);
+                if(projectIndex!=null && projectIndex.Exists && string.Equals(indexedProjectPath,path,StringComparison.OrdinalIgnoreCase))
+                    ScheduleIndexCheck(projectIndex,Checkpoint.Plc,new string[0]);
             }
             catch (Exception ex)
             {
@@ -247,7 +260,9 @@ namespace TiaPortalSourceBridge.Mcp
             if (projectIndex.Exists && _session != null) try {
                 if (BoolArg(args, "confirm", false) && (name.StartsWith("tia_import_") || name.StartsWith("tia_write_") || name == "tia_delete_block" || name == "tia_organize_block_groups" || name == "tia_restore_backup"))
                     projectIndex.BuildCatalog(w => new LiveIndexSource(_session).Catalog(true, w), false, true);
-                CaptureIndexRead(name, args, result);
+                // XML for single/batch and readable views was already captured before formatting.
+                // Do not feed automatic cache fallback back into the live publication path.
+                if (!IsBlockSnapshotRead(name)) CaptureIndexRead(name, args, result);
             }
             catch (Exception ex) { captureError = ex.Message; Console.Error.WriteLine("[索引读取积累失败] " + ex.Message); }
             object raw; var meta = result.TryGetValue("_meta", out raw) ? raw as Dictionary<string, object> : null;
@@ -268,7 +283,7 @@ namespace TiaPortalSourceBridge.Mcp
             var data = result.TryGetValue("structuredContent", out raw) ? raw : null;
             if (data == null) return;
             var snapshots = new Dictionary<string, string>();
-            if (name == "tia_read_block" || name == "tia_read_graph" || name == "tia_read_graph_model")
+            if (name == "tia_read_graph" || name == "tia_read_graph_model")
             {
                 object xml = IndexProperty(data, name == "tia_read_graph_model" ? "base_xml" : "xml");
                 if (xml == null || Convert.ToString(xml).Length == 0) return;

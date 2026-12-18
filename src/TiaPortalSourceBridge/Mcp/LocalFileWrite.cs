@@ -27,6 +27,7 @@ namespace TiaPortalSourceBridge.Mcp
                     Property("project_path", StringProperty("本机离线工程绝对路径。")),
                     Property("plc_name", StringProperty("目标 PLC。")),
                     Property("items", Dict("type","array","minItems",1,"maxItems",50,"items",file)),
+                    Property("require_approval", BooleanProperty("设为 true 将本次预检提交本机看板审批。审批后仍需原编号、指纹并显式确认。")),
                     Property("dry_run", BooleanProperty("默认 true，仅预检并返回本次方案指纹。")),
                     Property("expected_signature", StringProperty("预检返回的指纹，覆盖工程、PLC、路径、文件内容和原块。")),
                     Property("bridge_operation_id", StringProperty("预检返回的唯一操作编号。超时先核对日志，禁止换号重试。")),
@@ -51,7 +52,8 @@ namespace TiaPortalSourceBridge.Mcp
             PendingBlockIndex pending = null;
             var payload = ops.RunLocalFiles(files, project, backupRoot, compile, preview,
                 operation.ToString("N"), StringArg(args,"expected_signature"), timer,
-                owner => pending = BeginBlockIndex(project, owner, files));
+                owner => pending = BeginBlockIndex(project, owner, files),
+                ChangeReview.Root(_configPath),BoolArg(args,"require_approval",false));
             bool ok = Equals(payload["ok"],true);
             if (!preview)
             {
@@ -177,7 +179,7 @@ namespace TiaPortalSourceBridge.Mcp
     {
         internal Dictionary<string,object> RunLocalFiles(LocalBlockFile[] files, string project, string backupRoot,
             Func<CompileSummary> compile, bool preview, string operation, string expected, Stopwatch timer,
-            Action<string> beforeWrite = null)
+            Action<string> beforeWrite = null, string reviewRoot=null, bool requireApproval=false)
         {
             if (!String.Equals(Path.GetFullPath(project), Path.GetFullPath(_session.GetProjectPath()),StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("实际连接的工程与预期不符。");
@@ -228,9 +230,27 @@ namespace TiaPortalSourceBridge.Mcp
             var data = new Dictionary<string,object> {{"ok",true},{"dry_run",preview},{"saved",false},{"downloaded",false},
                 {"bridge_operation_id",operation},{"expected_signature",signature},{"plan",plan},{"timings_ms",times}};
             times["preflight"] = timer.Elapsed.TotalMilliseconds;
-            if (preview) return data;
+            bool approval=reviewRoot!=null && ChangeReview.Required(reviewRoot,project,_plc.DisplayName,requireApproval,operation);
+            if (preview) {
+                if(approval) {
+                    var sources=files.Select(f=>{
+                        string before=f.Create?"":f.Item.Before;
+                        if(f.IsScl && !f.Create) {
+                            string ext,group;
+                            before=ReadSource(f.Item.block_name,f.Item.group_path.Length==0?"/":f.Item.group_path,out ext,out group);
+                            if(!String.Equals(group,f.Item.group_path,StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidOperationException("审批源码与程序组不匹配。");
+                        }
+                        return new ReviewSource{name=f.Item.block_name,group=f.Item.group_path,before=before,after=f.Text};
+                    }).ToArray();
+                    data["review"]=ChangeReview.Create(reviewRoot,operation,project,_plc.DisplayName,"tia_import_local_files",
+                        signature,sources,"本机文件 · 统一编译及回读 · 不保存");
+                }
+                return data;
+            }
             if (!String.Equals(signature,expected,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("预检指纹不匹配。请检查工程、PLC、文件与当前块的变化，未导入。");
+            if(approval) ChangeReview.Claim(reviewRoot,project,_plc.DisplayName,operation,"tia_import_local_files",signature);
             string dir = XmlBatch.CreateJournalDirectory(backupRoot,operation);
             // Only mark actual targets after validating the operation, before any engineering write.
             if (beforeWrite != null) beforeWrite(_plc.DisplayName);

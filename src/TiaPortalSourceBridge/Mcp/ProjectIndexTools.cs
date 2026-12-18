@@ -23,7 +23,12 @@ namespace TiaPortalSourceBridge.Mcp
         private object IndexConnectionStatus(AppConfig config)
         {
             var index = Index(config);
-            try { return index.Exists ? index.BuildCatalog(w => new LiveIndexSource(_session).Catalog(true, w), false, true) : (object)new { state = "not_built", next_tool = "tia_build_project_index", detail_level = "catalog", then = "tia_get_task_context" }; }
+            try {
+                // Opening a project for diagnostics must not replace an online station's
+                // existing entries with a partial or inaccessible directory.
+                if (index.Exists && _session.GetPlcDisplayNames().Any(n =>
+                    Openness.PlcAccess.State(_session, _session.SelectPlc(n))!="Offline")) return index.Status();
+                return index.Exists ? index.BuildCatalog(w => new LiveIndexSource(_session).Catalog(true, w), false, true) : (object)new { state = "not_built", next_tool = "tia_build_project_index", detail_level = "catalog", then = "tia_get_task_context" }; }
             catch (Exception ex) { return new { state = "unavailable", error = ex.Message, next_tool = "tia_build_project_index", refresh_catalog = true }; }
         }
         private object preparedIndexContext;
@@ -215,7 +220,9 @@ namespace TiaPortalSourceBridge.Mcp
                 if (content != null) content["index_context"] = preparedIndexContext;
             }
             if (projectIndex.Exists && _session != null) try {
-                CaptureIndexRead(name, args, result);
+                // XML for single/batch and readable views was already captured before formatting.
+                // Do not feed automatic cache fallback back into the live publication path.
+                if (!IsBlockSnapshotRead(name)) CaptureIndexRead(name, args, result);
             }
             catch (Exception ex) { captureError = ex.Message; Console.Error.WriteLine("[索引读取积累失败] " + ex.Message); }
             object raw; var meta = result.TryGetValue("_meta", out raw) ? raw as Dictionary<string, object> : null;
@@ -236,7 +243,7 @@ namespace TiaPortalSourceBridge.Mcp
             var data = result.TryGetValue("structuredContent", out raw) ? raw : null;
             if (data == null) return;
             var snapshots = new Dictionary<string, string>();
-            if (name == "tia_read_block" || name == "tia_read_graph" || name == "tia_read_graph_model")
+            if (name == "tia_read_graph" || name == "tia_read_graph_model")
             {
                 object xml = IndexProperty(data, name == "tia_read_graph_model" ? "base_xml" : "xml");
                 if (xml == null || Convert.ToString(xml).Length == 0) return;

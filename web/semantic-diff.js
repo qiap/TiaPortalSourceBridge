@@ -70,6 +70,7 @@
     if (mode === 'semantic') {
       const semantic = result.semantic;
       semantic.warnings.forEach(w => body.append(node('p', w)));
+      if (!$('diffArea').value||$('diffArea').value==='网络') window.renderLadChanges?.(body,semantic);
       if (semantic.status === 'unsupported') { body.append(node('p', '此格式无法结构化对比，请切换到原始文本。')); return; }
       const changes = semantic.changes.filter(c => !$('diffArea').value || c.area === $('diffArea').value);
       body.append(node('p', '结构化变化 ' + semantic.changes.length + ' 项，当前范围 ' + changes.length + ' 项。'));

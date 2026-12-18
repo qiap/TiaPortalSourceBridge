@@ -3,6 +3,8 @@ const assert=require('node:assert/strict');
 const fixture=require('./workbench-fixture.cjs');
 (async()=>{
   const log=['completed','warning','failed','running'].map((status,i)=>({source:'MCP',action:['tia_list_blocks','tia_compile_plc','tia_connect','tia_read_block'][i],target:'E:/Line/OP100/DemoLine_V17.ap17',started:'2026-12-12T08:30:40Z',updated:'2026-12-12T08:30:41Z',status,message:i===2?'网络中断 <img src=x>':'核对完成'}));
+  log[1].stages={write:'not_run',compile:'warning',readback:'unknown',save:'not_run',download:'not_run',behavior:'unverified'};
+  log[1].next_action='查看编译警告 <img src=x>';
   const poll={...log[0],action:'tia_list_open_projects'};
   log.push(poll,poll,{...poll,status:'failed',message:'发现失败'},{...log[0]});
   const f=await fixture(({route})=>{
@@ -24,6 +26,15 @@ const fixture=require('./workbench-fixture.cjs');
     assert.equal(icon.src,icon.favicon);
     assert.ok(icon.width>0);
     assert.equal(await p.locator('#executionRows tr').count(),7);
+    assert.equal(await p.locator('.workflow-evidence').count(),1);
+    await p.locator('.workflow-evidence summary').click();
+    const detail=p.locator('.workflow-evidence[open]');
+    assert.equal(await detail.locator('li').count(),6);
+    assert.match(await detail.textContent(),/编译 有警告.*回读 待核实.*运行行为 未验证.*查看编译警告/);
+    assert.equal(await detail.locator('img').count(),0);
+    await p.fill('#journalSearch','回读 待核实');
+    assert.equal(await p.locator('#executionRows tr').count(),1);
+    await p.fill('#journalSearch','');
     await p.locator('.journal-repeat').click();
     assert.equal(await p.locator('#executionRows tr').count(),8);
     await p.locator('#journalFilters [data-status=failed]').click();

@@ -50,12 +50,13 @@ foreach ($name in @('web','app.ico','app.png','LaunchWeb.vbs','CreateShortcuts.v
     'Start-AutoResetSimulation.ps1','Start-StandardSimulation.ps1')) {
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination $payload -Recurse
 }
-Get-ChildItem -LiteralPath $root -Filter '*.md' -File | Copy-Item -Destination $payload
+Get-ChildItem -LiteralPath $root -Filter '*.md' -File | Where-Object Name -ne 'AGENTS.md' | Copy-Item -Destination $payload
 $payloadDocs = Join-Path $payload 'docs'
 New-Item -ItemType Directory -Force $payloadDocs | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'docs\Stability-4.16.0.md') -Destination $payloadDocs
 Copy-Item -LiteralPath (Join-Path $root 'docs\Incremental-4.16.0.md') -Destination $payloadDocs
 if ($Version -ne '4.16.0') { Copy-Item -LiteralPath (Join-Path $root 'docs\Release-4.16.0.md') -Destination $payloadDocs }
+if ($Version -ne '4.17.1') { Copy-Item -LiteralPath (Join-Path $root 'docs\Release-4.17.1.md') -Destination $payloadDocs }
 Copy-Item -LiteralPath (Join-Path $root 'docs\HMI-Page-Editor.md') -Destination $payloadDocs
 Copy-Item -LiteralPath (Join-Path $root "docs\Release-$Version.md") -Destination $payloadDocs
 Copy-Item -LiteralPath (Join-Path $root 'installer\INSTALL.txt') -Destination $payload

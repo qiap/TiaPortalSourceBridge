@@ -12,7 +12,7 @@ namespace TiaPortalSourceBridge.Mcp
     {
         private object[] _mergedToolDefinitions;
         private readonly Dictionary<string, IProjectWorker> _localWorkers = new Dictionary<string, IProjectWorker>(StringComparer.OrdinalIgnoreCase);
-        internal object[] DashboardToolDefinitions() { return ToolDefinitions(); }
+        internal object[] DashboardToolDefinitions() { return PublishedTools(new AgentOptions(false,null)); }
         internal Dictionary<string, object> DashboardRead(string name, Dictionary<string, object> arguments)
         {
             if (!new[] { "tia_list_open_projects", "tia_list_plcs", "tia_read_hardware_configuration", "tia_list_tag_tables", "tia_read_tag_table", "tia_build_project_index", "tia_query_cross_references" }.Contains(name))
@@ -25,6 +25,7 @@ namespace TiaPortalSourceBridge.Mcp
         {
             if (!new[] { "tia_connection_status", "tia_import_blocks_batch", "tia_save_project", "tia_compile_plc", "tia_read_block" }.Contains(name))
                 throw new ArgumentException("气缸写入流程不支持此操作。");
+            if (name == "tia_read_block") { arguments = new Dictionary<string,object>(arguments); arguments["read_mode"]="live"; }
             return CallTool(name, arguments);
         }
         internal Dictionary<string, object> DashboardTagReviewCall(Dictionary<string, object> arguments)
@@ -70,39 +71,85 @@ namespace TiaPortalSourceBridge.Mcp
             string root = BackendRoot();
             return new ProjectWorker(Path.Combine(root, "src", "TiaPortalSourceBridge", "bin", "Release", "net48", "TiaPortalSourceBridge.exe"), Path.Combine(root, "mcp-config.json"), identity);
         }
+        private object[] _native21;
+        private object[] Native21Tools()
+        {
+            if (_native21 == null) {
+                var json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+                var rows = (object[])json.DeserializeObject(File.ReadAllText(Path.Combine(BackendRoot(),"tool-catalog.json")));
+                _native21 = rows.Cast<Dictionary<string,object>>().Where(t => !IsDiscovery(StringArg(t,"name"))).ToArray();
+            }
+            return _native21;
+        }
+
+        // Build the neutral view on copies. Keep each engine's required fields and defaults
+        // separate for tools/list with a pinned release and for tia_get_tool_usage.
+        private IEnumerable<Dictionary<string,object>> VersionTools(string version)
+        {
+            if (version == null) return ToolDefinitions().Cast<Dictionary<string,object>>();
+            if (version != "V21") return LocalToolDefinitions().Cast<Dictionary<string,object>>().Select(RoutedTool);
+            var profiles = new JavaScriptSerializer().Deserialize<PortalToolProfiles>(
+                File.ReadAllText(Path.Combine(BackendRoot(),"mcp-config.json")));
+            if (profiles == null) throw new InvalidDataException("无法读取 V21 工具组配置。");
+            var native = Native21Tools().Cast<Dictionary<string,object>>()
+                .Where(t => PortalToolProfiles.Allows(profiles.ToolProfiles,GetToolProfile(StringArg(t,"name"))))
+                .Select(RoutedTool);
+            // Comparison is handled by the unified router, not the V21 worker.
+            return native.Concat(LocalToolDefinitions().Cast<Dictionary<string,object>>()
+                .Where(t => StringArg(t,"name") == "tia_compare_projects"));
+        }
+
+        private static Dictionary<string,object> RoutedTool(Dictionary<string,object> tool)
+        {
+            var result = new Dictionary<string,object>(tool);
+            var schema = new Dictionary<string,object>((Dictionary<string,object>)tool["inputSchema"]);
+            var props = new Dictionary<string,object>((Dictionary<string,object>)schema["properties"]);
+            schema["properties"] = props;
+            result["inputSchema"] = schema;
+            string name = StringArg(tool,"name");
+            bool local = name.StartsWith("tia_simulation_",StringComparison.Ordinal) ||
+                name.StartsWith("tia_generate_",StringComparison.Ordinal) || name=="tia_patch_graph";
+            if (local && !props.ContainsKey("project_path"))
+                props["project_path"] = StringProperty("可选，用工程路径选择引擎。多工程时请明确指定。");
+            if (props.ContainsKey("project_path") && !props.ContainsKey("portal_version"))
+                props["portal_version"] = StringProperty("V16 至 V21，须与工程版本一致。");
+            return result;
+        }
+
         private object[] ToolDefinitions()
         {
             if (_mergedToolDefinitions != null) return _mergedToolDefinitions;
-            var definitions = LocalToolDefinitions().Cast<Dictionary<string, object>>().ToDictionary(t => Convert.ToString(t["name"]), StringComparer.Ordinal);
-            string path = Path.Combine(BackendRoot(), "tool-catalog.json");
-            var json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
-            var extra = (object[])json.DeserializeObject(File.ReadAllText(path));
-            foreach (var tool in extra.Cast<Dictionary<string, object>>())
-            {
-                string name = Convert.ToString(tool["name"]);
-                Dictionary<string, object> current;
-                if (!definitions.TryGetValue(name, out current))
-                {
-                    tool["description"] = "[V21] " + Convert.ToString(tool["description"]);
-                    definitions.Add(name, tool);
+            var definitions = LocalToolDefinitions().Cast<Dictionary<string,object>>().Select(RoutedTool)
+                .ToDictionary(t => StringArg(t,"name"),StringComparer.Ordinal);
+            foreach (var native in Native21Tools().Cast<Dictionary<string,object>>()) {
+                var tool = RoutedTool(native);
+                string name = StringArg(tool,"name");
+                Dictionary<string,object> current;
+                if (!definitions.TryGetValue(name,out current)) {
+                    tool["description"] = "[V21] " + tool["description"];
+                    definitions.Add(name,tool);
                     continue;
                 }
-                var schema = (Dictionary<string, object>)current["inputSchema"];
-                var otherSchema = (Dictionary<string, object>)tool["inputSchema"];
-                var props = (Dictionary<string, object>)schema["properties"];
-                foreach (var property in (Dictionary<string, object>)otherSchema["properties"])
-                    if (!props.ContainsKey(property.Key)) props.Add(property.Key, property.Value);
-            }
-            foreach (var tool in definitions.Values)
-            {
-                string name = Convert.ToString(tool["name"]);
-                var props = (Dictionary<string, object>)((Dictionary<string, object>)tool["inputSchema"])["properties"];
-                if (props.ContainsKey("project_path"))
-                    props["portal_version"] = StringProperty("可选，V16 至 V21。指定工程时须与工程文件版本一致。");
-                if (name.StartsWith("tia_simulation_", StringComparison.Ordinal) || name.StartsWith("tia_generate_", StringComparison.Ordinal) || name == "tia_patch_graph")
-                {
-                    props["portal_version"] = StringProperty("可选 V16、V17、V18、V19、V20、V21；本地生成和仿真按此选择引擎，省略时按 project_path 或唯一连接项目判断，最后使用配置默认版本。");
-                    props["project_path"] = StringProperty("可选：用项目版本选择引擎；同时管理多个项目时请明确指定。");
+                var props = Properties(current);
+                foreach (var pair in Properties(tool)) {
+                    if (props.ContainsKey(pair.Key)) continue;
+                    var field = new Dictionary<string,object>((Dictionary<string,object>)pair.Value);
+                    field["description"] = "[V21] " + StringArg(field,"description");
+                    props.Add(pair.Key,field);
+                }
+                if (name == "tia_simulation_start" || name == "tia_simulation_download") {
+                    // A portable root object: do not force incompatible required fields onto both engines.
+                    var schema = (Dictionary<string,object>)current["inputSchema"];
+                    schema["required"] = RequiredFields(current).Intersect(RequiredFields(tool)).ToArray();
+                    props["project_path"] = StringProperty("V16–V20 必填。V21 多工程时必填，且版本须与目标一致。");
+                    props["instance_name"] = StringProperty("主引擎使用受管 BridgeSim_ 实例。V21 默认 TIA_V21_SIM。");
+                    current["description"] = name == "tia_simulation_start"
+                        ? "仅本机虚拟 PLC，需 confirm=true。V16–V20 还需 project_path，V21 可选 ip、run 等参数。先用 tia_get_tool_usage 查询目标版本。"
+                        : "仅本机仿真。主引擎要求 project_path、instance_name，默认预检，实际下载需确认，不自动 RUN。V21 需 ip、confirm=true，不支持预检，默认编译并启动虚拟 PLC。请先用 tia_get_tool_usage 查版本。";
+                    if (name=="tia_simulation_download") {
+                        props["dry_run"] = BooleanProperty("主引擎默认 true。V21 不支持下载预检，传 true 会拒绝。");
+                        props["ip"] = StringProperty("[V21] 必填，须匹配本机虚拟实例。");
+                    }
                 }
             }
             return _mergedToolDefinitions = definitions.Values.Cast<object>().ToArray();

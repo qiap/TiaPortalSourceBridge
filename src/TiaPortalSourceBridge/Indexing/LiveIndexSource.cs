@@ -16,13 +16,14 @@ namespace TiaPortalSourceBridge.Indexing
         internal LiveIndexSource(OpennessSession session) { this.session = session; }
         internal List<IndexEntry> Catalog(bool hardware, List<string> warnings)
         { return CatalogPart(true,true,hardware,warnings,()=>{}); }
-        internal List<IndexEntry> CatalogPart(bool scanPlc, bool scanHmi, bool hardware, List<string> warnings, Action checkpoint)
+        internal List<IndexEntry> CatalogPart(bool scanPlc, bool scanHmi, bool hardware, List<string> warnings, Action checkpoint, Func<string,bool> includePlc = null)
         {
             var rows = new List<IndexEntry>();
             warnings.Add(HmiOperations.ConnectionCoverageNote);
             if (scanPlc) foreach (string name in session.GetPlcDisplayNames())
             {
                 checkpoint();
+                if (includePlc!=null && !includePlc(name)) continue;
                 var plc = session.SelectPlc(name); var ops = new BlockOperations(session, plc){CheckForeground=checkpoint};
                 foreach (var b in ops.GetCachedBlocks(true)) {
                     checkpoint();
@@ -93,7 +94,9 @@ namespace TiaPortalSourceBridge.Indexing
                 var row = ((object[])read["objects"]).Cast<Dictionary<string, object>>().Single(r => IndexJson.Text(r, "path") == entry.group);
                 return IndexJson.Serializer().Serialize(row);
             }
-            var plc = session.SelectPlc(entry.owner); var ops = new BlockOperations(session, plc);
+            var plc = session.SelectPlc(entry.owner);
+            if (PlcAccess.State(session, plc) == "Online") throw new OnlineExportBlocked();
+            var ops = new BlockOperations(session, plc);
             if (entry.kind == "plc.block")
             {
                 var block = ops.FindSingleBlockFast(entry.name, entry.group.Length == 0 ? "/" : entry.group);

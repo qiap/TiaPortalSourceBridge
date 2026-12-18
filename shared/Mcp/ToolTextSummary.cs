@@ -38,6 +38,11 @@ namespace TiaPortalSourceBridge.Mcp
             foreach (string key in new[] { "project_path", "plc_name", "unit_name", "group_path", "block_name", "instance_name" })
                 if (Get(args,key).Length > 0) b.AppendLine(key + ": " + Clip(Get(args,key),1000));
             bool truncated = false;
+            var meta=result.TryGetValue("_meta",out raw)?raw as Dictionary<string,object>:null;
+            if (meta!=null && meta.ContainsKey("nextStep")) {
+                if (meta.ContainsKey("stages")) Render(meta["stages"],"stages",b,0,ref truncated,originalTexts,new List<object>());
+                Render(meta["nextStep"],"nextStep",b,0,ref truncated,originalTexts,new List<object>());
+            }
             if (result.TryGetValue("structuredContent", out raw) && raw != null)
             {
                 Render(raw,"data",b,0,ref truncated,originalTexts,new List<object>());

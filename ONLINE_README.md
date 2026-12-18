@@ -1,5 +1,29 @@
 # OP270 在线监视与仿真测试（2.3.0）
 
+## V17 和 V21 在线分析
+
+1. 离线打开工程并通过 Bridge 连接，保持工程自动核查开启。程序块、类型、变量表会在空闲时分批缓存。急用时先批量读取重点程序块。在工程检索中检查各块是否已有内容。
+2. 在线监视时，程序块详情默认选择自动，显示快照来源和时间。cache 可独立查看已有快照，live 强制导出当前工程。没有快照的块仍会列明缺失。
+3. 读取实时状态需要单独的授权只读会话。先用 tia_online_status 核对目标、机架、槽位、连接状态及会话号。看板和 MCP 可能各有会话。没有会话时请根据现场授权选择正确的通信连接。新便携包无默认点表时，tia_online_connect 可用明确的 ip 和 transport 建立绝对地址只读会话，机架、槽位按实际设备填写。显式指定的点表不存在时会拒绝连接。请勿为了读取更改 PLC 保护设置。
+4. 看板“在线只读监测”可填“名称 | %IW44 | Word”、“输入 | I45.1 | Bool”、“输出 | Q224.2 | Bool”、“标志 | MB0 | Byte”。这些仅展示格式，使用前核对本机地址。I/Q 读取过程映像，Q 不能证明执行器实际动作。参数迁移仍限标准 DB。
+
+### MCP 联合诊断示例
+
+调用 tia_online_diagnose 时，将示例中的路径、完整 PLC 名和连接信息换成已确认的值。block_names 最多 8 个，names 最多 128 个。示例不发起连接。
+
+    {
+      "project_path": "E:/Projects/Demo/Demo.ap17",
+      "plc_name": "Station / PLC / PLC",
+      "group_path": "Sequence",
+      "block_names": ["SequenceControl"],
+      "session_id": "<当前只读会话号>",
+      "expected_target": "<当前目标 IPv4>",
+      "names": ["%IW44", "I45.1", "Q224.2", "MW0", "DB1.DBX0.0"]
+    }
+
+V21 按实际情况提供 unit_name。source 和 sample 各自报告结果，缺失或已过期的源码不作为程序一致性证据。任一部分失败时仍查看返回的成功项。坏质量值为 null，不能当作 0。各读取组可能来自不同扫描，程序与 CPU 版本一致性未自动验证。连接拒绝、优化 DB 和不能绝对寻址的变量不会自动改用其他协议。
+
+
 当前版本提供独立的在线通信通道，不依赖 Openness 在线变量 API。原有工程连接窗口可以继续保持。新增窗口使用单独的本机命名管道；默认不连接、不写入任何 PLC。
 
 ## 已验证与尚待验证
@@ -7,7 +31,7 @@
 - 已在本机普通 S7-PLCSIM V17、CPU1513 仿真上验证 S7ONLINE 连接、标准 DB 批量读取、GRAPH 状态及后台变化记录。
 - S7 TCP 通道已用分段响应模拟服务器测试；尚未连接实体 PLC。实体/TCP 通道在此版本只读。
 - 专用 DB32021、FC32021 测试覆盖和 FC32022 逐扫描记录已在当前独立 V17 工程中导入、添加调用并编译保存（2026-10-16，0错误，2个原有警告）。尚需操作者下载到 **PLCSIM** 后做运行验证。其他工程仍须按下文安装流程执行。
-- 当前驱动使用标准 DB 绝对地址。它不支持直接按符号读取优化 DB；无需为了此版本关闭现有业务 DB 的优化访问。可改用独立标准诊断 DB，或另行开发 OPC UA / 符号驱动。
+- 当前驱动可读标准 DB 和 I/Q/M 绝对地址。它不支持直接按符号读取优化 DB；无需为了此版本关闭现有业务 DB 的优化访问。可改用独立标准诊断 DB，或另行开发 OPC UA / 符号驱动。
 
 2026-10-16 运行验证补充：用户下载到 PLCSIM 后，PLC 工步记录、测试位写入回读、共享字节邻位保持、3秒无故障租期激活及自动关闭均已通过。验证结束恢复只读。详见 [ONLINE_VALIDATION_20261016.md](ONLINE_VALIDATION_20261016.md)。尚未进行实体连接或实际故障路径行为测试。
 
@@ -27,7 +51,8 @@ MCP 客户端配置：command 指向本目录 `online-bin/TiaPortalSourceBridge.
 | --- | --- |
 | tia_online_connect | 选择 s7online 或 s7tcp、明确 IP/rack/slot、载入地址 profile；默认只读 |
 | tia_online_status | 目标、连接会话、最近读取时间、错误、采样及测试租期 |
-| tia_online_read | 按 profile 名或标准 DB 绝对地址批量读取，逐值附质量与 UTC 时间 |
+| tia_online_read | 批量读 profile 名或标准 DB、I/Q/M，返回每个值的质量、UTC 时间和地址。Word 还包含十六进制和从位 0 到位 15 的位值 |
+| tia_online_diagnose | 关联已连接的只读采样与指定程序块快照，要求核对 session_id 和 expected_target，不切换连接 |
 | tia_online_graph_status | OP270 活动步、模式、错误、初始化相关支路与诊断提示 |
 | tia_online_watch_start/read/stop | 后台记录采样变化；JSONL 文件持久保存 |
 | tia_online_trace_read | 读取已安装的 PLC 环形记录，验证签名、版本与一致性 |

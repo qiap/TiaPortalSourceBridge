@@ -44,7 +44,12 @@ namespace TiaPortalSourceBridge.Mcp
                 string changes=HmiCompanionPlan.Changes(config);var preview=alarm(Dict("changes_json",changes,"dry_run",true));
                 string backupFolder=Path.Combine(root,"hmi-companion-backups",id);Directory.CreateDirectory(backupFolder);string alarmBackup=Path.Combine(backupFolder,"alarms-before.xlsx");File.Copy(StringArg(preview,"snapshot_file"),alarmBackup,false);if(before.Length>0)File.WriteAllText(Path.Combine(backupFolder,"text-list-before.xml"),before,new UTF8Encoding(false));
                 var plan=new HmiCompanionRecord{id=id,project_path=project,plc_name=StringArg(args,"plc_name"),hmi_name=hmiName,before_hash=StringArg(preview,"before_hash"),before_text=before,after_text=after,changes_json=changes,configuration=config,alarm_preview=preview["plan"],created_utc=DateTime.UtcNow.ToString("o"),alarm_backup=alarmBackup};
-                File.WriteAllText(file,json.Serialize(plan),new UTF8Encoding(false));File.WriteAllText(Path.Combine(folder,id+".tags"),tagHash);return ToolResult("HMI 联动预览完成，尚未写入。",false,Dict("id",id,"state","preview"));
+                string document=json.Serialize(plan);
+                File.WriteAllText(file,document,new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(folder,id+".tags"),tagHash);
+                return ToolResult("HMI 联动预览完成，尚未写入。",false,
+                    Dict("id",id,"state","preview","fingerprint",XmlBatch.Hash(document),
+                         "alarm_changes",IndexProperty(plan.alarm_preview,"changed_count"),"text_changed",before!=after));
             }
             RequireConfirmation(args,"写入 HMI 报警及文本列表，全部核验和编译通过后保存整个离线工程");
             if(!File.Exists(file)||new FileInfo(file).Length>16*1024*1024)throw new InvalidOperationException("HMI 预览不存在或过大。");string stored=File.ReadAllText(file);var selected=json.Deserialize<HmiCompanionRecord>(stored);
