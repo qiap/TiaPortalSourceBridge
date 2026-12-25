@@ -1,104 +1,100 @@
-param([switch]$Remove, [switch]$QuietIfNotAdmin)
+[CmdletBinding()]
+param([switch]$Remove, [switch]$QuietIfNotAdmin, [switch]$CheckOnly, [switch]$V21Only)
 $ErrorActionPreference = 'Stop'
-
+if ($Remove -and $CheckOnly) { throw 'Use -Remove or -CheckOnly separately.' }
+if (-not [Environment]::Is64BitProcess) { throw 'Use 64-bit Windows PowerShell.' }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $isAdmin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $isAdmin -and -not $QuietIfNotAdmin) {
-    throw 'Administrator rights required. Run TrustThisTool.bat and approve the Windows UAC prompt.'
+if (-not $isAdmin -and -not $CheckOnly) {
+    if ($QuietIfNotAdmin) { Write-Output '[INFO] Registration skipped. Use TrustThisTool.bat for the installed build.'; return }
+    throw 'Administrator rights required. Run TrustThisTool.bat and review the UAC prompt.'
 }
 
-$exeCandidate = Join-Path $PSScriptRoot 'src\TiaPortalSourceBridge\bin\Release\net48\TiaPortalSourceBridge.exe'
-if (-not $Remove -and -not (Test-Path -LiteralPath $exeCandidate)) {
-    $buildBat = Join-Path $PSScriptRoot 'build.bat'
-    & cmd.exe /c "`"$buildBat`""
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exeCandidate)) {
-        throw 'Failed to build TiaPortalSourceBridge.exe before registering Openness trust.'
-    }
-}
-
-$baseOpennessKey = 'HKLM:\SOFTWARE\Siemens\Automation\Openness'
-$versions = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
-foreach ($v in @('16.0', '17.0', '18.0', '19.0', '20.0', '21.0')) {
-    $null = $versions.Add($v)
-}
-if (Test-Path -LiteralPath $baseOpennessKey) {
-    foreach ($sub in Get-ChildItem -LiteralPath $baseOpennessKey -ErrorAction SilentlyContinue) {
-        if ($sub.PSChildName -match '^[0-9]+\.[0-9]+$') {
-            $null = $versions.Add($sub.PSChildName)
-        }
-    }
-}
-
-$appRoots = @(
-    "$baseOpennessKey\AllowList\TiaPortalSourceBridge.exe"
-)
-foreach ($ver in $versions) {
-    $appRoots += "$baseOpennessKey\$ver\Whitelist\TiaPortalSourceBridge.exe"
-    $appRoots += "$baseOpennessKey\$ver\AllowList\TiaPortalSourceBridge.exe"
-}
-
-if ($Remove) {
-    foreach ($appRoot in $appRoots) {
-        foreach ($subName in @('Entry', 'SourceBridgeManaged', 'OnlineBin')) {
-            $key = "$appRoot\$subName"
-            if (Test-Path -LiteralPath $key) {
-                Remove-Item -LiteralPath $key -Force
+# Keep one policy for both workers. Only the installed SDKs and exact paths under this installation qualify.
+$base = 'HKLM:\SOFTWARE\Siemens\Automation\Openness'
+$worker = 'src\TiaPortalSourceBridge\bin\Release\net48\TiaPortalSourceBridge.exe'
+function Get-BridgeTrustRow([string]$Key, [string]$Path, [string]$Time, [string]$Hash) {
+    $state = 'missing'
+    $owned = $null
+    $matched = $false
+    $taken = @{}
+    if (Test-Path -LiteralPath $Key) {
+        foreach ($child in Get-ChildItem -LiteralPath $Key) {
+            $taken[$child.PSChildName] = $true
+            if ($state -eq 'missing') { $state='other_path' }
+            if (-not [string]::Equals([string]$child.GetValue('Path'),$Path,[StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($child.GetValue('SourceBridgeOwner') -ceq 'TiaPortalSourceBridge' -and $child.PSChildName -match '^Entry( \(\d+\))?$') {
+                $owned = $child.PSChildName
             }
+            if ($child.GetValue('FileHash') -cne $Hash) {
+                if ($state -ne 'timestamp_changed') { $state='hash_changed' }
+            } elseif ($child.GetValue('DateModified') -cne $Time) { $state='timestamp_changed' }
+            else { $matched=$true }
         }
     }
-    Write-Output 'Removed SourceBridge Openness trust entries.'
-    return
+    if ($matched) { $state='matched' }
+    $slot = 'Entry'
+    $n=0
+    while ($taken.ContainsKey($slot)) { $n++; $slot="Entry ($n)" }
+    [pscustomobject]@{ State=$state; Owned=$owned; Free=$slot }
 }
 
-# UNC Resolve-Path.Path may contain Microsoft.PowerShell.Core\FileSystem::,
-# which System.IO cannot open. ProviderPath is the native filesystem path.
-$exe = (Resolve-Path -LiteralPath $exeCandidate).ProviderPath
-$onlineExeCandidate = Join-Path $PSScriptRoot 'online-bin\TiaPortalSourceBridge.exe'
-$targets = @(
-    @{ SubKey = 'Entry'; Path = $exe },
-    @{ SubKey = 'SourceBridgeManaged'; Path = $exe }
-)
-if (Test-Path -LiteralPath $onlineExeCandidate) {
-    $targets += @{ SubKey = 'OnlineBin'; Path = (Resolve-Path -LiteralPath $onlineExeCandidate).ProviderPath }
+$targets = @(foreach ($major in 16..21) {
+    if ($V21Only -and $major -ne 21) { continue }
+    if (-not (Test-Path -LiteralPath "$base\$major.0\PublicAPI")) { continue }
+    if ($major -eq 21) {
+        $appKey = "$base\AllowList\TiaPortalSourceBridge.exe"
+        $path = Join-Path $PSScriptRoot "engines\v21\$worker"
+    } else {
+        $appKey = "$base\$major.0\Whitelist\TiaPortalSourceBridge.exe"
+        $path = Join-Path $PSScriptRoot $worker
+    }
+    [pscustomobject]@{ Version="V$major"; Path=$path; Key=$appKey }
+})
+if ($targets.Count -eq 0) {
+    if ($QuietIfNotAdmin -or $CheckOnly) { Write-Output '[INFO] No supported Openness PublicAPI detected.'; return }
+    throw 'No installed Openness PublicAPI detected. No registry changes made.'
 }
-
-$updatedAny = $false
 foreach ($target in $targets) {
-    $targetPath = $target.Path
-    $subName = $target.SubKey
-    $algorithm = [Security.Cryptography.SHA256]::Create()
-    $stream = [IO.File]::OpenRead($targetPath)
-    try { $hash = [Convert]::ToBase64String($algorithm.ComputeHash($stream)) }
-    finally { $stream.Dispose(); $algorithm.Dispose() }
-    $modified = (Get-Item -LiteralPath $targetPath).LastWriteTimeUtc.ToString('yyyy/MM/dd HH:mm:ss.fff', [Globalization.CultureInfo]::InvariantCulture)
-
-    foreach ($appRoot in $appRoots) {
-        $key = "$appRoot\$subName"
-        try {
-            if (Test-Path -LiteralPath $appRoot) {
-                foreach ($existingSub in Get-ChildItem -LiteralPath $appRoot -ErrorAction SilentlyContinue) {
-                    if ($existingSub.PSChildName -ne 'Entry' -and $existingSub.PSChildName -ne 'SourceBridgeManaged' -and $existingSub.PSChildName -ne 'OnlineBin') {
-                        $existingProps = Get-ItemProperty -LiteralPath $existingSub.PSPath -ErrorAction SilentlyContinue
-                        if ($existingProps -and [string]::Equals([string]$existingProps.Path, $targetPath, [StringComparison]::OrdinalIgnoreCase)) {
-                            Remove-Item -LiteralPath $existingSub.PSPath -Force -ErrorAction Stop
-                        }
-                    }
-                }
-            }
-            $null = New-Item -Path $key -Force -ErrorAction Stop
-            foreach ($item in @{Path=$targetPath; DateModified=$modified; FileHash=$hash}.GetEnumerator()) {
-                $null = New-ItemProperty -LiteralPath $key -Name $item.Key -Value $item.Value -PropertyType String -Force -ErrorAction Stop
-            }
-            $updatedAny = $true
-        } catch {
-            if (-not $QuietIfNotAdmin) { throw }
+    $path=$target.Path
+    $key=$target.Key
+    if ($Remove) {
+        # Explicit removal only, scoped to our own entry for this exact path. No recursive removal.
+        $owned=(Get-BridgeTrustRow $key $path '' '').Owned
+        if ($owned) {
+            $ownedKey=Join-Path $key $owned
+            if ((Get-Item -LiteralPath $ownedKey).SubKeyCount -ne 0) { throw 'Unexpected subkey. Nothing removed.' }
+            Remove-Item -LiteralPath $ownedKey -ErrorAction Stop
+            Write-Output ("Removed managed entry for "+$target.Version+" "+$path)
         }
+        continue
     }
-}
-
-if ($updatedAny) {
-    Write-Output ('Trusted this exact SourceBridge build for TIA Openness (' + (($versions | Sort-Object) -join ', ') + '):')
-    Write-Output $exe
-} elseif ($QuietIfNotAdmin) {
-    Write-Output '[INFO] Skipping Openness registry whitelist update (registry key requires elevation). Run TrustThisTool.bat if TIA Portal prompts for access.'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        if ($CheckOnly -or $QuietIfNotAdmin) { Write-Output ($target.Version+' missing_exe '+$path); continue }
+        throw "Missing installed worker: $path"
+    }
+    $path=(Resolve-Path -LiteralPath $path).ProviderPath
+    $stream=[IO.File]::OpenRead($path)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {
+        $hash=[Convert]::ToBase64String($sha.ComputeHash($stream))
+        $modified=[IO.File]::GetLastWriteTimeUtc($path).ToString('yyyy/MM/dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)
+        $row=Get-BridgeTrustRow $key $path $modified $hash
+        if (-not $CheckOnly -and $row.State -ne 'matched') {
+            $slot=$row.Owned
+            if (-not $slot) {
+                $slot=$row.Free
+                if (-not (Test-Path -LiteralPath $key)) { $null=New-Item -Path $key -Force }
+                $null=New-Item -Path (Join-Path $key $slot) -ErrorAction Stop
+            }
+            $destination=Join-Path $key $slot
+            $data=[ordered]@{SourceBridgeOwner='TiaPortalSourceBridge';Path=$path;DateModified=$modified;FileHash=$hash}
+            foreach ($item in $data.GetEnumerator()) {
+                $null=New-ItemProperty -LiteralPath $destination -Name $item.Key -Value $item.Value -PropertyType String -Force
+            }
+            $row=Get-BridgeTrustRow $key $path $modified $hash
+            if ($row.State -ne 'matched') { throw "Registration readback failed for $path" }
+        }
+        Write-Output ($target.Version+' '+$row.State+' '+$path)
+    } finally { $sha.Dispose(); $stream.Dispose() }
 }

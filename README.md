@@ -33,7 +33,9 @@ Windows 上从同一个看板或 MCP 入口操作 TIA Portal V16–V21 工程。
 
 普通用户无需下载源码或自行编译，选择一种方式即可：
 
-**[v4.22.0](docs/Release-4.22.0.md)** 在「变更审查与对比」新增 AI 变更审批、LAD 接线差异和离线测试。可用 `tia_test_lad` 对照相同输入下的输出，或用 `tia_get_change_review` 查询审批状态。审批默认关闭。默认完整模式列出 103 个工具，精简模式列出 27 个。看板「MCP 工具字典 → Agent 工具清单」保存后重连客户端。独立指定可用 `mcp-client --profile compact --portal-version V17`。通用配置用 `mcp-client --profile compact`。
+**[v4.23.0](docs/Release-4.23.0.md)** 改进 MCP 并发排队、只读错误恢复和双引擎白名单检查。工具数量与 10 分钟轮询保持不变。下方为本版发布链接，发布前可从「全部版本」获取已公开的软件。
+
+v4.22.0 在「变更审查与对比」新增 AI 变更审批、LAD 接线差异和离线测试。可用 `tia_test_lad` 对照相同输入下的输出，或用 `tia_get_change_review` 查询审批状态。审批默认关闭。默认完整模式列出 103 个工具，精简模式列出 27 个。看板「MCP 工具字典 → Agent 工具清单」保存后重连客户端。独立指定可用 `mcp-client --profile compact --portal-version V17`。通用配置用 `mcp-client --profile compact`。
 
 v4.17.1 新增可搜索的工具使用说明，涵盖 Openness 权限、Agent 接入和各页面操作。看板后台轮询间隔统一为 10 分钟，可随时手动刷新。
 
@@ -41,12 +43,12 @@ v4.17.1 新增可搜索的工具使用说明，涵盖 Openness 权限、Agent �
 
 | 方式 | 下载 | 使用方法 |
 | --- | --- | --- |
-| ZIP 免安装版 | [下载 v4.22.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.22.0/TiaPortalSourceBridge-4.22.0-Portable.zip) | 完整解压后双击 `WebDashboard.cmd` 或 `LaunchWeb.vbs` |
-| EXE 安装版 | [下载 v4.22.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.22.0/TiaPortalSourceBridge-4.22.0-Setup.exe) | 运行安装程序，通过桌面或开始菜单打开 |
+| ZIP 免安装版 | [下载 v4.23.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/TiaPortalSourceBridge-4.23.0-Portable.zip) | 完整解压后双击 `WebDashboard.cmd` 或 `LaunchWeb.vbs` |
+| EXE 安装版 | [下载 v4.23.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/TiaPortalSourceBridge-4.23.0-Setup.exe) | 运行安装程序，通过桌面或开始菜单打开 |
 
 两种方式均包含 V16–V20 共用引擎和 V21 独立引擎、默认配置和运行模板。先在 TIA Portal 中打开工程，再在看板选择工程和 PLC；目标电脑需满足下面的运行环境要求。
 
-[全部版本与发布说明](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.22.0 版本说明](docs/Release-4.22.0.md) · [ZIP / EXE 的 SHA-256](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.22.0/SHA256SUMS.txt)。
+[全部版本与发布说明](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.23.0 版本说明](docs/Release-4.23.0.md) · [ZIP / EXE 的 SHA-256](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/SHA256SUMS.txt)。
 
 GitHub 的 **Code → Download ZIP** 和 Release 中自动生成的 **Source code** 是源码压缩包；需要解压即用，请选择上面的 **Portable.zip**。EXE 安装包目前未做代码签名。
 
@@ -319,7 +321,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Installe
   -CompilerPath 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
 ```
 
-EXE 安装包、ZIP 免安装包和 SHA-256 校验文件输出到 `artifacts/installer/`。两种运行包使用同一份构建产物。脚本会重新编译双引擎并执行离线检查，使用独立生成的默认配置，不打包开发电脑的本机配置、日志或备份。
+从 `02-开发源码` 目录打包时，EXE 安装包、ZIP 便携包和 SHA-256 校验文件写入同级的 `03-发布安装包/v<版本号>/`。如果版本目录已存在，脚本会在其中新建带时间的重打包子目录，保留原包。普通仓库和 CI 仍输出到 `artifacts/installer/`。两种运行包使用同一份构建产物。脚本会重新编译双引擎并执行离线检查，使用独立生成的默认配置，不打包开发电脑的本机配置、日志或备份。
 
 安装程序支持当前用户安装、桌面和开始菜单快捷方式、升级与卸载。升级保留配置；卸载保留使用过程中产生的配置、日志和备份。安装后的使用要求见 [安装说明](installer/INSTALL.txt)。
 

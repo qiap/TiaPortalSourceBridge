@@ -34,6 +34,7 @@ namespace TiaPortalSourceBridge.Mcp
         private bool disposed;
         private bool broken, pendingMutation;
         private readonly bool ownedEngineeringWorker;
+        private readonly string workerExe,workerVersion;
 
         internal ProjectWorker(string executable, string configPath, string identity, int timeoutMs = 0)
         {
@@ -51,7 +52,8 @@ namespace TiaPortalSourceBridge.Mcp
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false)
             };
-            start.EnvironmentVariables[PortalRoute.WorkerEnvironmentKey] = PortalRoute.FromIdentity(identity);
+            workerExe=executable; workerVersion=PortalRoute.FromIdentity(identity);
+            start.EnvironmentVariables[PortalRoute.WorkerEnvironmentKey] = workerVersion;
             ownedEngineeringWorker = !identity.StartsWith("local:",StringComparison.OrdinalIgnoreCase);
             WorkerParentLifetime.Configure(start,ownedEngineeringWorker);
             process = new Process { StartInfo = start };
@@ -78,8 +80,24 @@ namespace TiaPortalSourceBridge.Mcp
         {
             if (line == null) throw new IOException("项目后台进程已断开；操作结果可能未知，请核实后显式重新连接。日志：" + logPath);
             var reply = json.DeserializeObject(line) as Dictionary<string, object>;
-            if (reply == null || !reply.ContainsKey("id") || Convert.ToInt32(reply["id"]) != requestId || reply.ContainsKey("error") || !reply.ContainsKey("result"))
-                throw new IOException("项目后台返回了无效响应；不会自动重试。日志：" + logPath);
+            if (reply == null || !reply.ContainsKey("id") || !Equals(reply["id"],requestId) ||
+                !reply.ContainsKey("jsonrpc") || !Equals(reply["jsonrpc"],"2.0") ||
+                reply.ContainsKey("result") == reply.ContainsKey("error"))
+                throw new IOException("项目后台返回了无效响应，不会自动重试。日志：" + logPath);
+            if (reply.ContainsKey("error"))
+            {
+                var error = reply["error"] as Dictionary<string,object>;
+                object code, message;
+                if (error == null || !error.TryGetValue("code",out code) || !(code is int) ||
+                    !error.TryGetValue("message",out message) || !(message is string))
+                    throw new IOException("项目后台错误帧格式无效。日志：" + logPath);
+                // A framed error consumes exactly one request. For a write its outcome still needs verification.
+                if (pendingMutation) throw new IOException("写入结果未确认，请先核实工程，不要重试。后台返回：" + message);
+                return new Dictionary<string,object> {
+                    { "isError",true }, { "content",new object[]{new { type="text",text=(string)message }} },
+                    { "structuredContent",new Dictionary<string,object>{{"error",message},{"rpc_code",code},{"worker_available",true}} }
+                };
+            }
             var result = reply["result"] as Dictionary<string, object>;
             if (result == null) throw new IOException("项目后台结果格式错误。");
             return result;
@@ -103,20 +121,26 @@ namespace TiaPortalSourceBridge.Mcp
         {
             if (pending != null) throw new InvalidOperationException("该项目上次请求超时，禁止继续或重试写入；请先查询 tia_connection_status 核实延迟结果。");
             if (!IsAlive || broken) throw new IOException("项目后台进程不可用；不会自动重放操作，请核实后显式调用 tia_connect。日志：" + logPath);
+            // Serialization happens before touching the pipe and cannot desynchronize a healthy worker.
+            var frame = json.Serialize(new { jsonrpc = "2.0", id = requestId + 1, method = "tools/call", @params = new { name = tool, arguments = arguments } });
             requestId++;
             pendingTool = tool;
             pendingMutation = ProjectOperationGuard.IsMutation(tool,arguments);
             if (tool!="tia_connection_status" && tool!="tia_list_open_projects") { lateResult=null; lateTool=null; }
             try
             {
-                pending = SendReceive(json.Serialize(new { jsonrpc = "2.0", id = requestId, method = "tools/call", @params = new { name = tool, arguments = arguments } }));
-                if (!pending.Wait(timeoutMs)) throw new TimeoutException("项目请求超时，后台操作可能仍在执行；不会重试或终止写入。请查询 tia_connection_status。日志：" + logPath);
+                pending = SendReceive(frame);
+                if (!pending.Wait(timeoutMs)) {
+                    var trust = ownedEngineeringWorker ? Openness.OpennessTrust.Inspect(workerVersion,workerExe) : null;
+                    string hint = trust!=null && !trust.matched ? " " + trust.Hint() : "";
+                    throw new TimeoutException("项目请求超时，后台操作可能仍在执行。不会重试或终止写入，请查询 tia_connection_status。日志：" + logPath + hint);
+                }
                 string line = pending.GetAwaiter().GetResult();
                 pending = null;
                 return ParseResponse(line);
             }
             catch (TimeoutException) { throw; }
-            catch { broken = true; throw; }
+            catch { broken = true; if (pending != null && pending.IsCompleted) pending = null; throw; }
         }
         private async Task<string> SendReceive(string line)
         {
@@ -124,6 +148,14 @@ namespace TiaPortalSourceBridge.Mcp
             return await process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
         }
 
+        internal bool CanRenewForRead(string tool, Dictionary<string,object> args)
+        {
+            // Only the next independent read may renew a dead read worker. Never resubmit the failed request.
+            return !disposed && pending == null && !pendingMutation && (broken || !IsAlive)
+                && !ProjectOperationGuard.IsMutation(tool,args) && tool != "tia_connect";
+        }
+
+        internal bool Discovering { get { return pendingTool=="tia_list_open_projects" && IsBusy; } }
         internal bool AwaitingLateResult { get { return pending != null; } }
 
         public void Dispose()

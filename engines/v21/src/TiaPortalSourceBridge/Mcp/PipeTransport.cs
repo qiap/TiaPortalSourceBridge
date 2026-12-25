@@ -40,6 +40,8 @@ namespace TiaPortalSourceBridge.Mcp
                     Console.Title = onlineOnly ? "TIA MCP - Online Monitor" : "TIA MCP - Persistent Connection";
                     Console.WriteLine("TIA MCP 服务已启动。保持此窗口打开；Ctrl+C 退出。不自动下载 PLC；在线通道默认只读。");
                     Console.WriteLine("配置：" + Path.GetFullPath(configPath));
+                    // Local handshake/catalog calls use a separate writer and serializer on the snapshot lane.
+                    using (McpServer protocol = new McpServer(configPath))
                     using (McpServer server = new McpServer(configPath))
                     {
                         try
@@ -51,7 +53,7 @@ namespace TiaPortalSourceBridge.Mcp
                         {
                             Console.Error.WriteLine("暂未连接：" + ex.Message + Environment.NewLine + "服务仍可用；打开 TIA 项目后调用 tia_connect。");
                         }
-                        var dispatcher = new HostRequestQueue(selectedPipe,server.HostReply,server.IsSnapshotRequest,server.ReadSnapshotReply);
+                        var dispatcher = new HostRequestQueue(selectedPipe,server.HostReply,server.IsSnapshotRequest,server.ReadSnapshotReply,localProtocol:protocol.HostReply);
                         dispatcher.Run();
                         return 0;
                     }

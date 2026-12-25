@@ -2,9 +2,13 @@ const assert = require('node:assert/strict');
 const fixture = require('./workbench-fixture.cjs');
 
 (async () => {
+  let trusted = false;
   const app = await fixture(({route}) => {
     if (route === '/api/tools') return [{name:'tia_list_open_projects', description:'列出已打开工程'}];
-    if (route === '/api/mcp-control') return {host:{state:'running'}, windows:{token_member:true}};
+    if (route === '/api/mcp-control') return {host:{state:'running'}, windows:{token_member:true},openness_trust:[
+      {version:'V17', state:'matched', matched:true, message:'核对通过'},
+      {version:'V21', state:trusted?'matched':'other_path', matched:trusted, message:trusted?'核对通过':'仅找到其他目录的登记'}
+    ]};
     if (route === '/api/execution-log') return {tasks:[{id:'sample',status:'running',started:new Date().toISOString()}]};
   });
   const {page, calls, setStatus} = app;
@@ -16,6 +20,13 @@ const fixture = require('./workbench-fixture.cjs');
     await page.waitForFunction(() => currentStatus.current_action?.status === 'running');
     const routes = ['/api/status','/api/execution-log','/api/mcp-control','/api/io/cylinder-history','/api/browser/heartbeat'];
     const counts = () => routes.map(route => calls.filter(call => call.route === route).length);
+    await page.waitForFunction(()=>document.querySelector('#mcpOpennessTrust').textContent.includes('其他目录'));
+    assert(await page.locator('#mcpPermissions').evaluate(el=>el.open));
+    const oldCount = scans().length;
+    trusted = true;
+    await page.click('#mcpTrustCheck');
+    await page.waitForFunction(()=>document.querySelector('#mcpOpennessTrust').textContent.includes('V21 白名单 · 核对通过'));
+    assert.equal(scans().length, oldCount);
     const before = counts();
     await page.clock.fastForward(595000);
     assert.deepEqual(counts(), before);

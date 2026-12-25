@@ -16,9 +16,11 @@ namespace TiaPortalSourceBridge.Mcp
         private static int watchStarted;
         private static volatile bool stopRequested;
         private static Action stopTransport;
+        private static volatile Func<bool> transportBusy;
         internal static bool StopRequested { get { return stopRequested; } }
-        internal static void RegisterTransport(Action close)
+        internal static void RegisterTransport(Action close, Func<bool> draining = null)
         {
+            transportBusy = draining;
             stopTransport = close;
             if (stopRequested && close != null) close();
         }
@@ -84,9 +86,13 @@ namespace TiaPortalSourceBridge.Mcp
 
                 // Reject new work, but finish an existing operation without a forced deadline.
                 lock (admission) stopRequested = true;
-                while (Busy)
-                {
-                    Thread.Sleep(500);
+                // Leave time to flush the last reply, even after the engineering call has returned.
+                var deadline = Stopwatch.StartNew();
+                while (true) {
+                    var pending = transportBusy;
+                    if (!Busy && (pending == null || !pending() || deadline.ElapsedMilliseconds >= 10000)) break;
+                    if (Busy) deadline.Restart();
+                    Thread.Sleep(100);
                 }
 
                 try { Console.Error.WriteLine("看板已关闭，后台 MCP 服务随之退出" + (Busy ? "（仍有请求在执行，未等其完成）" : "。") + Environment.NewLine); }

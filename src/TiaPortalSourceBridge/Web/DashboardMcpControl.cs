@@ -103,7 +103,8 @@ namespace TiaPortalSourceBridge.Web
                     }
                     if(mcpUser==null || DateTime.UtcNow-mcpUserTime>TimeSpan.FromSeconds(15))
                     { mcpUser=OpennessUserStatus.Current();mcpUserTime=DateTime.UtcNow; }
-                    SendJson(response,200,new{host=host,windows=mcpUser,control_token=mcpControlToken});
+                    var trust=Openness.OpennessTrust.Installed(System.IO.Path.GetDirectoryName(_configPath));
+                    SendJson(response,200,new{host=host,windows=mcpUser,openness_trust=trust,control_token=mcpControlToken});
                 }
                 catch(Exception ex) { SendJson(response,409,new{error=ex.GetBaseException().Message}); }
             }

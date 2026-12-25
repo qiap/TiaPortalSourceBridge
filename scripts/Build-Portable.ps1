@@ -1,4 +1,4 @@
-param([string]$OutputDirectory = "$PSScriptRoot\..\portable-releases", [switch]$LegacyV17)
+param([string]$OutputDirectory = (& (Join-Path $PSScriptRoot 'Get-PackageOutput.ps1') -LegacyV17), [switch]$LegacyV17)
 $ErrorActionPreference = 'Stop'
 if (-not $LegacyV17) {
     throw 'This is the legacy V17-only package script. Use scripts/Build-Installer.ps1 for the full matching Portable ZIP and installer, or explicitly pass -LegacyV17 for this limited archive.'

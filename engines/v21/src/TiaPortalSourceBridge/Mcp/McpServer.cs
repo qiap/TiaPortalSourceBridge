@@ -206,7 +206,8 @@ namespace TiaPortalSourceBridge.Mcp
                     ResetSessionOnly();
                 }
                 return ToolResult(_session == null ? "未连接 TIA" : "连接保持中：" + _sessionPath, false,
-                    Dict("connected", _session != null, "project_path", _sessionPath ?? "", "portal_version", _loadedVersion ?? NewDiscoveryConfig().TiaPortalVersion));
+                    Dict("connected", _session != null, "project_path", _sessionPath ?? "", "portal_version", _loadedVersion ?? NewDiscoveryConfig().TiaPortalVersion,
+                        "openness_trust", OpennessTrust.Current(_loadedVersion ?? NewDiscoveryConfig().TiaPortalVersion)));
             }
             if (name == "tia_disconnect" || name == "tia_disconnect_all")
             {
@@ -278,7 +279,8 @@ namespace TiaPortalSourceBridge.Mcp
                 Console.Error.WriteLine("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + name);
                 if (name == "tia_connect")
                     return ToolResult("连接已保持：" + session.GetProjectPath(), false,
-                        Dict("project_path", session.GetProjectPath(), "portal_version", _loadedVersion, "index_status", IndexConnectionStatus(config)));
+                        Dict("project_path", session.GetProjectPath(), "portal_version", _loadedVersion, "index_status", IndexConnectionStatus(config),
+                            "openness_trust", OpennessTrust.Current(_loadedVersion)));
                 if (name == "tia_read_hardware_configuration")
                     return ToolResult("硬件、I/O 地址、网络接口和拓扑组态。", false,
                         new HardwareOperations(session).Read(StringArg(args, "path_prefix"), BoolArg(args, "include_attributes", true)));

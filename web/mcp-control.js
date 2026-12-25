@@ -13,9 +13,25 @@
     badge.className='badge '+(host.state==='running'?'badge-green':'badge-amber');
     byId('mcpWindowsUser').textContent='当前 Windows 用户：'+windows.user;
     byId('mcpOpennessGroup').textContent=windows.group+'：'+windows.message;
+    const checks=Array.isArray(data.openness_trust)?data.openness_trust:[];
+    const trust=byId('mcpOpennessTrust');
+    if(trust){
+      trust.replaceChildren();
+      for(const row of checks){
+        const line=document.createElement('p'), path=document.createElement('small');
+        line.textContent=row.version+' 白名单 · '+row.message;
+        if(row.executable){path.textContent=row.executable;line.append(document.createElement('br'),path);}
+        trust.append(line);
+      }
+      if(checks.some(row=>['missing','other_path','hash_changed','timestamp_changed'].includes(row.state))){
+        const tip=document.createElement('p');
+        tip.textContent='确认上面的路径后点「注册白名单」，完成 Windows 授权后再点「重新核对」。';
+        trust.append(tip);
+      }
+    }
     const permissions=byId('mcpPermissions');
     if(permissions) {
-      const warn=windows.token_member!==true || windows.account_member===false;
+      const warn=windows.token_member!==true || windows.account_member===false || checks.some(row=>!row.matched);
       if(warn && !permissions.hasAttribute('data-warning'))permissions.open=true;
       permissions.toggleAttribute('data-warning',warn);
     }
@@ -46,6 +62,8 @@
       if (action) setTimeout(()=>update(),100);
     }
   }
+  const recheck=byId('mcpTrustCheck');
+  if(recheck)recheck.addEventListener('click',()=>update());
   start.addEventListener('click',()=>update('start'));
   stop.addEventListener('click',()=>update('stop'));
   function visible() {return !document.hidden && section.getClientRects().length>0;}

@@ -33,7 +33,7 @@ Add-LocalGroupMember -Group $group -Member $account -ErrorAction Stop
 Get-LocalGroupMember -Group $group`, label:'复制加组命令'},
         ['验证权限和白名单',
           '名单中出现目标账号后，注销并重新登录。若提示“未找到主体”，重新核对 whoami 的结果。若找不到组，先通过对应版本 TIA 安装程序检查 Openness 组件。',
-          '首次连接时，在博途访问提示中核实程序路径后授权。需要登记白名单时，在权限栏点「注册白名单」，核对 Windows 管理员提示。更换目录或更新程序后可能需要重新登记。']
+          '看板分别核对各版本引擎的路径、文件指纹和修改时间。迁移目录或更新后，先核实程序路径，点「注册白名单」，核对 Windows 管理员提示，再点「重新核对」。首次连接若有博途提示，请核对实际应用后再授权。']
       ],
       note: '用其他管理员账号提权时，仍应把实际运行 Bridge 的工程账号加入组。组成员资格与应用白名单要分别核对。',
       links:[['西门子加组说明','https://docs.tia.siemens.cloud/r/en-us/v20/tia-portal-openness-api-for-automation-of-engineering-workflows/basics/installation/adding-users-to-the-siemens-tia-openness-user-group'],['微软 PowerShell 命令说明','https://learn.microsoft.com/zh-cn/powershell/module/microsoft.powershell.localaccounts/add-localgroupmember']],

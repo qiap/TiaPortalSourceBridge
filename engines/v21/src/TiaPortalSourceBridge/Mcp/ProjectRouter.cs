@@ -13,7 +13,7 @@ namespace TiaPortalSourceBridge.Mcp
         private readonly Func<string> defaultVersion;
         private string initialProject;
         private IProjectWorker discoveryWorker;
-        private DateTime discoveryRetry;
+        private readonly DiscoveryBackoff discoveryRetry = new DiscoveryBackoff();
         internal ProjectRouter(Func<string, IProjectWorker> factory, Func<string> defaultVersion) { this.factory = factory; this.defaultVersion = defaultVersion; }
         private static string Text(Dictionary<string, object> m, string k) { object value; return m.TryGetValue(k, out value) ? Convert.ToString(value) : ""; }
         private static bool Error(Dictionary<string, object> result) { object value; return result.TryGetValue("isError", out value) && Convert.ToBoolean(value); }
@@ -54,10 +54,16 @@ namespace TiaPortalSourceBridge.Mcp
             if (path == null) { PortalRoute.RequireMatch(PortalRoute.Exact(defaultVersion()), "V21"); return "V21"; }
             var config = new AppConfig(); config.OverrideProject(path, false); return config.TiaPortalVersion;
         }
-        private Dictionary<string, object> Discover(Dictionary<string, object> arguments)
+        private Dictionary<string, object> Discover(Dictionary<string, object> arguments, bool direct = false)
         {
             string version = Text(arguments, "portal_version");
             if (string.IsNullOrWhiteSpace(version)) version = defaultVersion();
+            if ((discoveryWorker!=null && discoveryWorker.IsBusy) || workers.Values.OfType<ProjectWorker>().Any(w=>w.Discovering))
+                throw new InvalidOperationException("V21 发现请求仍在执行，未重复提交。");
+            return discoveryRetry.Run(version,direct,()=>DiscoverVersion(version));
+        }
+        private Dictionary<string,object> DiscoverVersion(string version)
+        {
             var existing = workers.Values.FirstOrDefault(w => w.IsAlive && !w.IsBusy && !(w is ProjectWorker && ((ProjectWorker)w).AwaitingLateResult) && Text(w.Describe(), "worker_state") == "ready");
             if (existing != null && string.Equals(version, defaultVersion(), StringComparison.OrdinalIgnoreCase))
             {
@@ -71,17 +77,11 @@ namespace TiaPortalSourceBridge.Mcp
                     // Fallback to isolated discovery worker if existing worker fails
                 }
             }
-            if (DateTime.UtcNow < discoveryRetry) throw new InvalidOperationException("V21 发现暂不可用，等待退避后重试。");
-            try {
-                if (discoveryWorker!=null && discoveryWorker.IsBusy) throw new InvalidOperationException("V21 发现仍在执行。");
-                if (discoveryWorker!=null && (!discoveryWorker.IsAlive || Text(discoveryWorker.Describe(),"worker_state")=="faulted")) {
-                    discoveryWorker.Dispose(); discoveryWorker=null;
-                }
-                if (discoveryWorker==null) discoveryWorker=factory("discovery:"+version);
-                var result=discoveryWorker.Call("tia_list_open_projects",new Dictionary<string,object>{{"portal_version",version}});
-                if (Error(result)) discoveryRetry=DateTime.UtcNow.AddSeconds(60);
-                return result;
-            } catch {discoveryRetry=DateTime.UtcNow.AddSeconds(60);throw;}
+            if (discoveryWorker!=null && (!discoveryWorker.IsAlive || Text(discoveryWorker.Describe(),"worker_state")=="faulted")) {
+                discoveryWorker.Dispose(); discoveryWorker=null;
+            }
+            if (discoveryWorker==null) discoveryWorker=factory("discovery:"+version);
+            return discoveryWorker.Call("tia_list_open_projects",new Dictionary<string,object>{{"portal_version",version}});
         }
         private string Resolve(string requested)
         {
@@ -126,7 +126,7 @@ namespace TiaPortalSourceBridge.Mcp
         internal Dictionary<string, object> Call(string tool, Dictionary<string, object> arguments)
         {
             string requested = Text(arguments, "project_path");
-            if (tool == "tia_list_open_projects") return Discover(arguments);
+            if (tool == "tia_list_open_projects") return Discover(arguments,true);
             if (tool == "tia_list_connections" || tool == "tia_connection_status")
             {
                 if (!string.IsNullOrWhiteSpace(requested))
@@ -163,7 +163,8 @@ namespace TiaPortalSourceBridge.Mcp
             string target = Resolve(requested); IProjectWorker selected;
             if (!workers.TryGetValue(target, out selected))
             { selected = factory(target); workers.Add(target, selected); }
-            else if (tool == "tia_connect" && (!selected.IsAlive || Text(selected.Describe(), "worker_state") == "faulted"))
+            else if ((tool == "tia_connect" && (!selected.IsAlive || Text(selected.Describe(), "worker_state") == "faulted"))
+                || (selected is ProjectWorker && ((ProjectWorker)selected).CanRenewForRead(tool,arguments)))
             { selected.Dispose(); selected = factory(target); workers[target] = selected; }
             var scoped = new Dictionary<string, object>(arguments); scoped["project_path"] = target;
             var result = selected.Call(tool, scoped);
@@ -171,6 +172,6 @@ namespace TiaPortalSourceBridge.Mcp
             Data(result)["project_path"] = target;
             return result;
         }
-        public void Dispose() { if(discoveryWorker!=null){discoveryWorker.Dispose();discoveryWorker=null;} foreach (var worker in workers.Values) worker.Dispose(); workers.Clear(); }
+        public void Dispose() { discoveryRetry.Clear(); if(discoveryWorker!=null){discoveryWorker.Dispose();discoveryWorker=null;} foreach (var worker in workers.Values) worker.Dispose(); workers.Clear(); }
     }
 }

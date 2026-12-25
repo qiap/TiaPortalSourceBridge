@@ -22,8 +22,8 @@ if (-not $PortableOnly -and (-not $CompilerPath -or -not (Test-Path -LiteralPath
 }
 $stage = Join-Path $root ('.work\installer-' + [Guid]::NewGuid().ToString('N'))
 $payload = Join-Path $stage "TiaPortalSourceBridge-$Version-Portable"
-$output = Join-Path $root 'artifacts\installer'
-New-Item -ItemType Directory -Force $payload,$output | Out-Null
+$output = & (Join-Path $PSScriptRoot 'Get-PackageOutput.ps1') -Version $Version
+New-Item -ItemType Directory -Path $payload -Force | Out-Null
 $binRelative = 'src\TiaPortalSourceBridge\bin\Release\net48'
 $utf8 = [Text.UTF8Encoding]::new($false)
 foreach ($edition in @('main','v21')) {
@@ -127,6 +127,12 @@ $lines = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
 [IO.File]::WriteAllLines((Join-Path $payload 'runtime-components.sha256'),[string[]]$lines,$utf8)
 $exe=$null
 $hash=$null
+# Reserve a new local folder only after the offline checks have succeeded.
+if ((Split-Path -Leaf $root) -eq '02-开发源码') {
+    New-Item -ItemType Directory -Path $output -ErrorAction Stop | Out-Null
+} else {
+    New-Item -ItemType Directory -Path $output -Force | Out-Null
+}
 if (-not $PortableOnly) {
     & $CompilerPath "/DPayloadDir=$payload" "/DOutputDir=$output" "/DAppVersion=$Version" (Join-Path $root 'installer\Setup.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }

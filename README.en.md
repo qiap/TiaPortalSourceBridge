@@ -31,7 +31,9 @@ For the current tool list and parameters, use the dashboard's **MCP tool diction
 
 You do not need to download the source or compile the application. Choose either package:
 
-**[v4.22.0](docs/Release-4.22.0.md)** adds optional local approval for selected previews, LAD wiring differences and offline Boolean comparisons. Use `tia_test_lad` to compare two networks and `tia_get_change_review` to check a review. Dashboard approval never triggers a write. Approval is off by default. The full list has 103 tools by default, and the compact list has 27. Save the local profile under MCP tools and reconnect, or use `mcp-client --profile compact [--portal-version V17]`.
+**[v4.23.0](docs/Release-4.23.0.md)** improves MCP queue handling, read recovery and Openness registration checks for both engines. Tool counts and the ten-minute dashboard interval are unchanged. Until publication, use All releases for available builds.
+
+v4.22.0 adds optional local approval for selected previews, LAD wiring differences and offline Boolean comparisons. Use `tia_test_lad` to compare two networks and `tia_get_change_review` to check a review. Dashboard approval never triggers a write. Approval is off by default. The full list has 103 tools by default, and the compact list has 27. Save the local profile under MCP tools and reconnect, or use `mcp-client --profile compact [--portal-version V17]`.
 
 v4.17.1 adds a searchable guide to Openness permissions, agent setup and dashboard features. Background polling runs every 10 minutes. Use the refresh button for an immediate update.
 
@@ -39,12 +41,12 @@ The bridge selects the Openness API for each V16–V21 project. The v4.16.0 rele
 
 | Package | Download | How to run |
 | --- | --- | --- |
-| Portable ZIP | [Download v4.22.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.22.0/TiaPortalSourceBridge-4.22.0-Portable.zip) | Extract the entire archive, then double-click `WebDashboard.cmd` or `LaunchWeb.vbs` |
-| Windows installer | [Download v4.22.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.22.0/TiaPortalSourceBridge-4.22.0-Setup.exe) | Run the installer, then open the application from the desktop or Start menu |
+| Portable ZIP | [Download v4.23.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/TiaPortalSourceBridge-4.23.0-Portable.zip) | Extract the entire archive, then double-click `WebDashboard.cmd` or `LaunchWeb.vbs` |
+| Windows installer | [Download v4.23.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/TiaPortalSourceBridge-4.23.0-Setup.exe) | Run the installer, then open the application from the desktop or Start menu |
 
 Both packages include the V16–V20 engine and the dedicated V21 engine, default configuration, and runtime templates. Open your project in TIA Portal first, then select the project and PLC in the dashboard. The target computer must meet the requirements below.
 
-[All releases and release notes](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.22.0 release notes (Chinese)](docs/Release-4.22.0.md) · [SHA-256 hashes for both downloads](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.22.0/SHA256SUMS.txt).
+[All releases and release notes](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.23.0 release notes (Chinese)](docs/Release-4.23.0.md) · [SHA-256 hashes for both downloads](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/SHA256SUMS.txt).
 
 GitHub's **Code → Download ZIP** and the automatically generated **Source code** release archives contain source code, not a ready-to-run application. For portable use, download **Portable.zip** above. The EXE installer is currently unsigned.
 
@@ -295,7 +297,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Installe
   -CompilerPath 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
 ```
 
-The EXE installer, portable ZIP, and SHA-256 checksum files are written to `artifacts/installer/`. Both packages use the same build output. The script rebuilds both engines, runs offline checks, and generates clean default configuration. It excludes the development computer's local configuration, logs, and backups.
+When the source folder is named `02-开发源码`, the installer, portable ZIP and SHA-256 checksums go to `../03-发布安装包/v<version>/`. Repeat builds use a new timestamped subfolder to preserve existing files. Other checkouts and CI use `artifacts/installer/`. Both packages use the same build output. The script rebuilds both engines, runs offline checks, and generates clean default configuration. It excludes the development computer's local configuration, logs, and backups.
 
 The installer supports per-user installation, desktop and Start menu shortcuts, upgrades, and uninstallation. Upgrades preserve configuration. Uninstallation preserves configuration and user-generated logs and backups. See the [installation notes](installer/INSTALL.txt) for details.
 

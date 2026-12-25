@@ -81,7 +81,7 @@ namespace TiaPortalSourceBridge.Openness
                 if (matching != null)
                 {
                     Console.WriteLine("连接到已运行的 TIA Portal。");
-                    Console.WriteLine("如果 TIA Portal 弹出 Openness 连接确认，请在 TIA 窗口中选择“始终允许”或运行 TrustThisTool.bat。");
+                    Console.Error.WriteLine(OpennessTrust.Current(api.LoadedPortalVersion).Hint());
                     portal = api.Invoke(matching, "Attach");
                 }
                 else if (string.Equals(mode, "AttachOnly", StringComparison.OrdinalIgnoreCase))

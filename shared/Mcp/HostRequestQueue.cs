@@ -13,7 +13,7 @@ namespace TiaPortalSourceBridge.Mcp
     // Each connection has its own reader and bounded reply buffer. Only the dispatcher runs engineering code.
     internal sealed class HostRequestQueue
     {
-        private const int MaxClients = 12, MaxOutstanding = 8, MaxQueuedChars = 32 * 1024 * 1024;
+        private const int MaxClients = 12, MaxOutstanding = 32, MaxQueuedChars = 32 * 1024 * 1024;
         private readonly object gate = new object();
         private readonly List<Job> queue = new List<Job>();
         private readonly HashSet<Client> clients = new HashSet<Client>();
@@ -22,7 +22,9 @@ namespace TiaPortalSourceBridge.Mcp
         private bool closed;
         private int queuedChars;
         private Exception acceptFailure;
+        internal const int MaxQueueWaitMs = 90000;
         private readonly int waitMs;
+        private readonly Func<Dictionary<string,object>,string> protocolReply;
         private readonly Func<Dictionary<string,object>, string> dispatch;
         private readonly Func<Dictionary<string,object>,bool> canReadCache;
         private readonly Func<Dictionary<string,object>,string> readCache;
@@ -34,29 +36,39 @@ namespace TiaPortalSourceBridge.Mcp
             internal bool Closed, Running, Sending;
             internal readonly Queue<string> Replies = new Queue<string>();
         }
+        private enum Lane { Engineering, Snapshot, Protocol }
         private sealed class Job
         {
             internal Client Client;
             internal int Chars;
             internal Dictionary<string,object> Request;
             internal object Id;
-            internal bool Background, Cache;
+            internal bool Background, Heartbeat;
+            internal Lane Target;
+            internal int WaitLimit;
             internal readonly Stopwatch Waiting = Stopwatch.StartNew();
         }
 
         internal HostRequestQueue(string name, Func<Dictionary<string,object>,string> dispatch, Func<Dictionary<string,object>,bool> cacheCandidate = null,
-            Func<Dictionary<string,object>,string> readSnapshot = null, int queueWaitMs = 30000)
+            Func<Dictionary<string,object>,string> readSnapshot = null, int queueWaitMs = 0,
+            Func<Dictionary<string,object>,string> localProtocol = null)
         {
-            pipeName = name; this.dispatch = dispatch; canReadCache = cacheCandidate; readCache = readSnapshot; waitMs = queueWaitMs;
+            pipeName = name; this.dispatch = dispatch; canReadCache = cacheCandidate; readCache = readSnapshot; waitMs = queueWaitMs; protocolReply = localProtocol;
         }
 
         internal void Run()
         {
             Thread accept = Start(Accept, "MCP pipe listener");
-            Thread cache = readCache == null ? null : Start(() => Dispatch(true), "MCP snapshot reader");
+            Thread cache = readCache == null ? null : Start(() => Dispatch(Lane.Snapshot), "MCP snapshot reader");
+            // Keep the local protocol handler single-threaded and independent of slow snapshot reads.
+            Thread protocol = protocolReply == null ? null : Start(() => Dispatch(Lane.Protocol), "MCP local protocol");
             Thread timer = Start(ExpireWaiting, "MCP queue deadlines");
-            try { Dispatch(false); }
-            finally { Stop(); accept.Join(); timer.Join(); if (cache != null) cache.Join(); }
+            try { Dispatch(Lane.Engineering); }
+            finally {
+                Stop(); accept.Join(); timer.Join();
+                if (cache != null) cache.Join();
+                if (protocol != null) protocol.Join();
+            }
             if (acceptFailure != null) throw new IOException("MCP 管道接入失败。", acceptFailure);
         }
 
@@ -72,7 +84,25 @@ namespace TiaPortalSourceBridge.Mcp
         private static string Error(object id, int code, string message)
         { return new JavaScriptSerializer().Serialize(new { jsonrpc="2.0", id=id, error=new { code=code, message=message } }); }
 
-        internal bool Busy { get { lock (gate) return queue.Count != 0 || active != 0; } }
+        // Do not let a long compile make a read expire prematurely or give a stale write more time.
+        internal static int QueueBudget(string method, string name, Dictionary<string,object> args)
+        {
+            if (method != "tools/call" || name == "tia_list_open_projects" || string.IsNullOrEmpty(name)) return 30000;
+            return ProjectOperationGuard.IsMutation(name,args ?? new Dictionary<string,object>()) ? 30000 : MaxQueueWaitMs;
+        }
+        private static string Rejected(object id, bool full, long waitingMs)
+        {
+            return new JavaScriptSerializer { MaxJsonLength = MaxQueuedChars }.Serialize(new {
+                jsonrpc="2.0", id=id, error=new {
+                    code=full ? -32001 : -32000,
+                    message=full ? "MCP 请求队列已满，本次请求未执行。请降低并发后重试。" : "排队超时，本次请求未执行。",
+                    data=new { reason=full ? "MCP_QUEUE_FULL" : "MCP_QUEUE_TIMEOUT", executed=false, waited_ms=waitingMs,
+                        max_outstanding=MaxOutstanding, nextStep="请等待在途请求结束，再单独提交被拒绝的请求。不要重发其他请求。" }
+                }
+            });
+        }
+
+        internal bool Busy { get { lock (gate) return queue.Count != 0 || active != 0 || clients.Any(c => c.Outstanding != 0); } }
         private int active;
 
         private void Accept()
@@ -184,7 +214,11 @@ namespace TiaPortalSourceBridge.Mcp
                     object id = Get(request,"id");
                     var args = Get(request,"params") as Dictionary<string,object>;
                     string method = Convert.ToString(Get(request,"method")), name = Convert.ToString(Get(args,"name"));
-                    bool snapshot = canReadCache != null && request != null && canReadCache(request);
+                    if (method != "notifications/cancelled" && method.StartsWith("notifications/",StringComparison.Ordinal)) continue;
+                    bool protocol = protocolReply != null && (method == "ping" || method == "initialize" || method == "tools/list");
+                    bool heartbeat = protocol && method == "ping";
+                    bool snapshot = !protocol && canReadCache != null && request != null && canReadCache(request);
+                    int limit = waitMs > 0 ? waitMs : QueueBudget(method,name,Get(args,"arguments") as Dictionary<string,object>);
                     lock (gate) {
                         if (closed || client.Closed) return;
                         if (method == "notifications/cancelled") {
@@ -193,12 +227,22 @@ namespace TiaPortalSourceBridge.Mcp
                             if (job != null) { Remove(job); Reply(client,Error(job.Id,-32800,"请求已在排队阶段取消，尚未执行。")); }
                             continue;
                         }
-                        if (client.Outstanding >= MaxOutstanding) return;
+                        // Share one bounded extra slot between a heartbeat and an overload reply.
+                        // Reject at admission even if a slot becomes free while the error is being flushed.
+                        if (client.Outstanding >= MaxOutstanding) {
+                            while (!closed && !client.Closed && client.Outstanding > MaxOutstanding) Monitor.Wait(gate);
+                            if (closed || client.Closed) return;
+                            if (!heartbeat) {
+                                client.Outstanding++;
+                                Reply(client,Rejected(id,true,0));
+                                continue;
+                            }
+                        }
                         client.Outstanding++;
                         if (request == null) { Reply(client,Error(null,-32700,"无效或过大的 JSON 请求。")); continue; }
-                        if (line.Length > MaxQueuedChars - queuedChars) { Reply(client,Error(id,-32000,"工程请求队列已满，本次请求未执行。")); continue; }
+                        if (line.Length > MaxQueuedChars - queuedChars) { Reply(client,Rejected(id,true,0)); continue; }
                         queue.Add(new Job { Client=client, Request=request, Chars=line.Length, Id=id, Background=name=="tia_build_project_index" || name=="tia_list_open_projects",
-                            Cache=snapshot });
+                            Target=protocol ? Lane.Protocol : snapshot ? Lane.Snapshot : Lane.Engineering, Heartbeat=heartbeat, WaitLimit=limit });
                         queuedChars += line.Length;
                         Monitor.PulseAll(gate);
                     }
@@ -233,37 +277,49 @@ namespace TiaPortalSourceBridge.Mcp
             lock (gate) {
                 while (!closed) {
                     if (queue.Count == 0) { Monitor.Wait(gate); continue; }
-                    foreach (var expired in queue.Where(j => j.Waiting.ElapsedMilliseconds >= waitMs).ToArray()) {
+                    foreach (var expired in queue.Where(j => j.Waiting.ElapsedMilliseconds >= j.WaitLimit).ToArray()) {
                         Remove(expired);
-                        Reply(expired.Client, Error(expired.Id,-32000,"排队超时，本次请求未执行。"));
+                        Reply(expired.Client, Rejected(expired.Id,false,expired.Waiting.ElapsedMilliseconds));
                     }
-                    if (!closed && queue.Count > 0) Monitor.Wait(gate, Math.Max(1, waitMs - (int)queue[0].Waiting.ElapsedMilliseconds));
+                    if (!closed && queue.Count > 0) Monitor.Wait(gate, Math.Max(1, queue.Min(j => j.WaitLimit - (int)j.Waiting.ElapsedMilliseconds)));
                 }
             }
         }
 
-        private void Dispatch(bool cache)
+        private void Dispatch(Lane lane)
         {
             while (true) {
                 Job job;
                 lock (gate) {
                     while (true) {
                         if (closed) return;
-                        // Preserve order on one connection. Other clients may pass background indexing for at most two seconds.
+                        // Only ping may pass running or queued work. Check FIFO across lanes before
+                        // selecting this lane, and let the one writer drain any previous frame first.
                         var seen = new HashSet<Client>();
-                        var eligible = queue.Where(j => !j.Client.Running && !j.Client.Sending && j.Client.Replies.Count==0 && seen.Add(j.Client) && j.Cache==cache).ToArray();
+                        var eligible = queue.Where(j => !j.Client.Sending && j.Client.Replies.Count == 0
+                            && ((seen.Add(j.Client) && !j.Client.Running) || j.Heartbeat) && j.Target == lane).ToArray();
                         job = eligible.FirstOrDefault(j => !j.Background || j.Waiting.ElapsedMilliseconds >= 2000) ?? eligible.FirstOrDefault();
                         if (job != null) break;
                         Monitor.Wait(gate);
                     }
                     Remove(job);
-                    if (job.Waiting.ElapsedMilliseconds >= waitMs) { Reply(job.Client,Error(job.Id,-32000,"排队超时，本次请求未执行。")); continue; }
-                    active++; job.Client.Running = true;
+                    if (job.Waiting.ElapsedMilliseconds >= job.WaitLimit) { Reply(job.Client,Rejected(job.Id,false,job.Waiting.ElapsedMilliseconds)); continue; }
+                    active++;
+                    if (!job.Heartbeat) job.Client.Running = true;
                 }
                 string text;
-                try { text = cache ? readCache(job.Request) : dispatch(job.Request); }
+                try {
+                    text = lane == Lane.Protocol ? protocolReply(job.Request)
+                        : lane == Lane.Snapshot ? readCache(job.Request) : dispatch(job.Request);
+                }
                 catch (Exception ex) { text = Error(job.Id,-32603,ex.Message); }
-                lock (gate) { active--; job.Client.Running=false; Reply(job.Client,text); Monitor.PulseAll(gate); }
+                lock (gate) {
+                    active--;
+                    // A ping does not own the running flag of the interrupted connection.
+                    if (!job.Heartbeat) job.Client.Running = false;
+                    Reply(job.Client,text);
+                    Monitor.PulseAll(gate);
+                }
             }
         }
     }

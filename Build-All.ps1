@@ -52,7 +52,6 @@ try {
 } finally { $p.StandardInput.Close(); [void]$p.WaitForExit(3000); $p.Dispose() }
 if (-not $NoTrust) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'TrustThisTool.ps1') -QuietIfNotAdmin
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $engineRoot 'TrustThisTool.ps1') -QuietIfNotAdmin
 }
 # Clean build leftovers: staging dirs and renamed old executables (locked ones are skipped; removed on the next build).
 Get-ChildItem -LiteralPath (Join-Path $root 'build-support') -Directory -Filter 'merged-*' -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
