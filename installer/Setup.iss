@@ -35,7 +35,7 @@ InfoBeforeFile={#PayloadDir}\INSTALL.txt
 Name: desktopicon; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [Files]
-Source: "{#PayloadDir}\*"; DestDir: "{app}"; Excludes: "config.json,mcp-config.json,mcp-config-v21.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PayloadDir}\*"; DestDir: "{app}"; Excludes: ".work,.work\*,config.json,mcp-config.json,mcp-config-v21.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Configuration is user-owned: retain it on upgrade and uninstall.
 Source: "{#PayloadDir}\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "{#PayloadDir}\mcp-config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall

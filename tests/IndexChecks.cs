@@ -30,6 +30,39 @@ internal static class IndexChecks
     private static string Unit(string body)
     { return "<SW.Blocks.CompileUnit ID='1'><AttributeList><NetworkSource>" + body + "</NetworkSource></AttributeList></SW.Blocks.CompileUnit>"; }
     private static IndexEntry Entry(string name, string stamp = "") { return IndexEntry.Create("plc.block", "PLC", "", name, "LAD", "1", "", "", stamp); }
+    private static void CheckEqualTimestamp(string root)
+    {
+        // Build with final source paths under MAX_PATH, but too long to append a second hash.
+        string parent = Path.Combine(root, "nested");
+        string testPath = Path.Combine(parent,"Long.ap17");
+        int slack = 154 - new ProjectIndexStore(testPath,"V17").Root.Length;
+        if (slack > 1) parent = Path.Combine(parent,new string('x',slack-1));
+        var deep = new ProjectIndexStore(Path.Combine(parent,"Long.ap17"),"V17");
+        deep.BuildCatalog(w=>new List<IndexEntry>{Entry("Alpha","v1")});
+        deep.Hydrate(deep.Load().objects,e=>Xml(e.name,""),1,false);
+        Check(Num(deep.Status(),"ready")==1,"deep directory accommodates atomic source publication");
+        var path=Path.Combine(root,"same-time.ap17");
+        var store=new ProjectIndexStore(path,"V17");
+        var peer=new ProjectIndexStore(path,"V17");
+        string file=Path.Combine(store.Root,"catalog.json");
+        store.BuildCatalog(w=>new List<IndexEntry>{Entry("Alpha","v1")});
+        var stamp=File.GetLastWriteTimeUtc(file);
+        Check(peer.Load().objects.Single().name=="Alpha","prime peer cache");
+        Action<string,string> replace=(a,b)=>{
+            string next=file+".next";
+            File.WriteAllText(next,File.ReadAllText(file).Replace(a,b),new System.Text.UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(next,stamp);
+            Check(new FileInfo(file).Length==new FileInfo(next).Length,"same-length fixture");
+            File.Replace(next,file,null);
+            File.SetLastWriteTimeUtc(file,stamp);
+        };
+        replace("Alpha","Bravo");
+        Check(peer.Load().objects.Single().name=="Bravo","detect replacement with equal length and mtime");
+        bool refused=false;
+        try { peer.BuildCatalog(w=>{replace("Bravo","Gamma");return new List<IndexEntry>{Entry("Lost")};}); }
+        catch (InvalidOperationException ex) { refused=ex.Message.Contains("扫描期间"); }
+        Check(refused && peer.Load().objects.Single().name=="Gamma","never overwrite a concurrent catalog replacement");
+    }
     private static void CheckReadbackPublication(string root)
     {
         string path=Path.Combine(root,"readback.ap17");
@@ -143,6 +176,7 @@ internal static class IndexChecks
         {
             TagTableCacheChecks.Run(Check, false);
             CheckIndexerPathsAndLinks();
+            CheckEqualTimestamp(root);
             CheckReadbackPublication(root);
             if (args.Length == 1 && args[0] == "--benchmark")
             {

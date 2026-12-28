@@ -75,7 +75,10 @@ namespace TiaPortalSourceBridge.Web
             string project = XmlBatch.Hash(Path.GetFullPath(context.project_path).ToUpperInvariant());
             string scope = XmlBatch.Hash(CylinderWritePipeline.Json().Serialize(new[] { context.plc_name, context.unit_name, context.group_path,
                 context.host_name, context.sample_id, context.sample_network.ToString(System.Globalization.CultureInfo.InvariantCulture) }));
-            return Path.Combine(Path.GetFullPath(root), "project-templates", project, scope + ".json");
+            string path = Path.Combine(Path.GetFullPath(root), "project-templates", project, scope + ".json");
+            if (path.Length >= 260)
+                throw new PathTooLongException("气缸模板完整路径超过 259 个字符，请使用更短的工具目录。未更改模板。");
+            return path;
         }
         internal static Dictionary<string, object> Read(string root, CylinderTemplateContext context)
         {
@@ -104,10 +107,13 @@ namespace TiaPortalSourceBridge.Web
                 { "group_path", context.group_path }, { "unit_name", context.unit_name }, { "sample_id", context.sample_id },
                 { "sample_network", context.sample_network }, { "fb", context.fb }, { "sample_fingerprint", context.sample_fingerprint },
                 { "rules", new Dictionary<string, object>(rules) }, { "updated", DateTime.UtcNow.ToString("o") } };
-            string path = PathFor(root, context), temp = path + ".tmp";
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllText(temp, CylinderWritePipeline.Json().Serialize(template), new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
+            string path = PathFor(root, context), directory = Path.GetDirectoryName(path);
+            Directory.CreateDirectory(directory);
+            string temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+            try {
+                File.WriteAllText(temp, CylinderWritePipeline.Json().Serialize(template), new UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
+            } finally { if (File.Exists(temp)) File.Delete(temp); }
             return template;
         }
     }

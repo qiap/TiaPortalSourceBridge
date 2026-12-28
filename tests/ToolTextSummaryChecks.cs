@@ -31,6 +31,11 @@ class ToolTextSummaryChecks
     if(action!="review_preview") Check(!next.ContainsKey("tool") && !next.ContainsKey("carry"),"no follow-up mutation: "+action);
  }
  static void CheckWorkflow(){
+    var unknown = ToolTextSummary.Failure("tia_import_block",D(),new WorkerOutcomeUnknownException(new System.IO.IOException("lost")),"lost");
+    Check(Equals(unknown["code"],"OUTCOME_UNKNOWN") && Equals(unknown["automatic_retry"],false),"lost write is not a failed preflight");
+    var interrupted = D("isError",true,"diagnostic",unknown);
+    McpServer.AttachWorkflow("tia_import_block",D(),interrupted,null);
+    Stages((Dictionary<string,object>)interrupted["_meta"],"reconcile");
     string id=Guid.NewGuid().ToString("N"), hash=new string('a',64);
     var plan=D("bridge_operation_id",id,"expected_signature",hash,"ok",true,"dry_run",true,
         "plan",new[]{new {block_name="Demo",file_path="private_input"}},"saved",false,"downloaded",false);

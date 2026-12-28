@@ -56,6 +56,10 @@
     if(row.kind==='logic_plan'||row.kind==='download'){window.dispatchEvent(new CustomEvent('bridge-open-record',{detail:row}));return;}
     if(row.kind==='cylinder'){window.switchTab('logs');window.openEngineeringTask?.(row.id);return;}
     if(row.kind==='tag'){window.switchTab('io');const bars=$('tab-io').querySelector('.workspace-subnav');bars?.children[1]?.click();$('tagReviewHistory').click();return;}
+    if((row.kind==='parameter'||row.kind==='source')&&$('sourceWriteJobId').readOnly){
+      notice.textContent='正在处理源码任务。请先在文本与初始值页面核对进度，或停止跟踪后再查看其他记录。';
+      return;
+    }
     if(row.kind==='parameter'){window.switchTab('maintenance');$('sourceParameterId').value=row.id;$('sourceParameterId').dispatchEvent(new Event('input'));return;}
     if(row.kind==='source'){window.switchTab('maintenance');$('sourceWriteJobId').value=row.id;$('sourceWriteJobId').dispatchEvent(new Event('input'));await new Promise(r=>setTimeout(r,0));$('sourceWriteCheck').click();return;}
     if(row.kind==='hmi'){window.switchTab('cylinder');$('hmiCompanionName').closest('details').open=true;$('hmiCompanionName').value=row.hmi_name;$('hmiCompanionName').dispatchEvent(new Event('input'));$('hmiCompanionJob').value=row.id;$('hmiCompanionJob').dispatchEvent(new Event('input'));$('hmiCompanionCheck').click();return;}

@@ -201,11 +201,15 @@ namespace TiaPortalSourceBridge.Alarms
             Console.Error.WriteLine("[alarm-ui] " + stage);
             if (string.IsNullOrWhiteSpace(hmiName)) throw new ArgumentException("界面报警操作必须提供 hmi_name（项目树中的 HMI 名称）。");
             string identity = Path.ChangeExtension(Path.GetFullPath(projectPath), null);
-            var allPortals = Process.GetProcessesByName("Siemens.Automation.Portal").Where(p => p.MainWindowHandle != IntPtr.Zero && (processId == 0 || p.Id == processId)).ToArray();
-            var candidates = allPortals.Where(p => p.MainWindowTitle.IndexOf(identity, StringComparison.OrdinalIgnoreCase) >= 0
-                || p.MainWindowTitle.IndexOf(projectPath, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
-            if (candidates.Length != 1) throw new InvalidOperationException("没有唯一匹配已打开工程的博途窗口。请打开目标工程，多个窗口时明确 process_id。");
-            pid = candidates[0].Id; mainHandle=candidates[0].MainWindowHandle; main = Ready(()=>AutomationElement.FromHandle(mainHandle));
+            var portals = Process.GetProcessesByName("Siemens.Automation.Portal");
+            try {
+                var allPortals = portals.Where(p => p.MainWindowHandle != IntPtr.Zero && (processId == 0 || p.Id == processId)).ToArray();
+                var candidates = allPortals.Where(p => p.MainWindowTitle.IndexOf(identity, StringComparison.OrdinalIgnoreCase) >= 0
+                    || p.MainWindowTitle.IndexOf(projectPath, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
+                if (candidates.Length != 1) throw new InvalidOperationException("没有唯一匹配已打开工程的博途窗口。请打开目标工程，多个窗口时明确 process_id。");
+                pid = candidates[0].Id; mainHandle=candidates[0].MainWindowHandle;
+            } finally { foreach (var portal in portals) portal.Dispose(); }
+            main = Ready(()=>AutomationElement.FromHandle(mainHandle));
             Console.Error.WriteLine("[alarm-ui] 窗口 " + pid);
             object win;
             if (main.TryGetCurrentPattern(WindowPattern.Pattern, out win) && ((WindowPattern)win).Current.WindowVisualState == WindowVisualState.Minimized)

@@ -15,7 +15,7 @@ internal static class CylinderTemplateChecks
     static string Definition(string type = "Bool") { return "<Document><SW.Blocks.FB><AttributeList><Name>Cylinder.FB</Name><Interface><Sections xmlns='http://www.siemens.com/automation/Openness/SW/Interface/v5'><Section Name='Input'><Member Name='Sense' Datatype='" + type + "'/></Section><Section Name='Output'><Member Name='Valve' Datatype='Bool'/></Section></Sections></Interface></AttributeList></SW.Blocks.FB></Document>"; }
     static void Main()
     {
-        string root = Path.Combine(Path.GetTempPath(), "cylinder-template-checks-" + Guid.NewGuid().ToString("N"));
+        string root = Path.Combine(Path.GetTempPath(), "ct-" + Path.GetRandomFileName());
         Directory.CreateDirectory(root);
         try {
             var host = new IndexEntry { id = "host", name = "Host", group = "Cylinder", unit_name = "" };
@@ -39,6 +39,10 @@ internal static class CylinderTemplateChecks
             Check(context().sample_fingerprint != original.sample_fingerprint, "FB interface change requires review");
             fbXml = Definition();
             var rules = new Dictionary<string, object> { { "Sense", "input" }, { "Valve", "output" } };
+            try {
+                CylinderTemplateStore.PathFor(Path.Combine(root,new string('x',100)),original);
+                throw new Exception("template path must fail before a partial save");
+            } catch (PathTooLongException ex) { Check(ex.Message.Contains("259"),"explain excessive template path"); }
             Check(CylinderTemplateStore.Read(root, original) == null, "missing template returns empty");
             Reject(() => CylinderTemplateStore.Save(root, original, original.sample_fingerprint, rules, false), "unreviewed save rejected");
             Reject(() => CylinderTemplateStore.Save(root, original, new string('a', 64), rules, true), "stale fingerprint rejected");
@@ -61,7 +65,7 @@ internal static class CylinderTemplateChecks
             string escaped = CylinderTemplateStore.PathFor(root, second);
             Check(escaped.StartsWith(Path.Combine(root, "project-templates") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(escaped).Length == 69, "untrusted names become hashed filenames");
             CylinderTemplateStore.Save(root, original, original.sample_fingerprint, rules, true);
-            Check(File.Exists(savedPath) && !File.Exists(savedPath + ".tmp"), "atomic replacement leaves no temporary file");
+            Check(File.Exists(savedPath) && Directory.GetFiles(Path.GetDirectoryName(savedPath),"*.tmp").Length==0, "atomic replacement leaves no temporary file");
             File.WriteAllText(savedPath, "{}");
             Reject(() => CylinderTemplateStore.Read(root, original), "wrong stored identity rejected");
             Console.WriteLine("PASS: cylinder project templates (" + checks + " checks), no TIA calls.");

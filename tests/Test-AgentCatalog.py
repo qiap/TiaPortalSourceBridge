@@ -53,6 +53,26 @@ def rpc(exe, cfg, options, requests, invalid=False):
         result.append((obj["result"],len(line)))
     return result
 
+def check_contract_errors(exe, cfg, version):
+    # None of these frames may reach project selection, discovery or a worker.
+    requests = [("tools/call", dict(name="tia_connection_status", arguments=x)) for x in ([], None, "")]
+    frames = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p))+"\n"
+                     for i, (m,p) in enumerate(requests, 1))
+    frames += '{"jsonrpc":"2.0","id":4,"method":"ping"}\n'
+    p = subprocess.run([str(exe),"mcp","--config",str(cfg)],input=frames.encode(),
+                       stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=20)
+    lines = [json.loads(line) for line in p.stdout.splitlines()]
+    check([r["id"] for r in lines] == [1,2,3,4] and lines[3]["result"] == {}, "bad frame must not close the client")
+    check(all(r["error"]["code"] == -32602 for r in lines[:3]), "reject malformed argument objects")
+    mismatched = {"related_blocks_json":"[]"} if version=="V21" else {"sw_import_options":"[]"}
+    errors = rpc(exe,cfg,["--portal-version",version],[
+        call("write_hmi_configuration",dry_run="false",confirm=False),
+        call("write_hmi_configuration",dry_run=True,confirm="true"),
+        call("import_blocks_batch", **mismatched),
+        call("connection_status",project_path=[]),
+    ])
+    check(all(r["isError"] and r.get("request_rejected") for r,_ in errors),"refuse invalid policy/target before dispatch")
+
 def tools(exe,cfg,*options):
     (init,_),(catalog,size)=rpc(exe,cfg,options,[("initialize",{}),("tools/list",{})])
     check("tia_find_tools" in init["instructions"],"client instructions")
@@ -206,6 +226,8 @@ with tempfile.TemporaryDirectory(prefix="catalog-") as tmp:
     native,_=tools(secondary,vcfg)
     (engine/"tool-catalog.json").write_text(json.dumps(list(native.values())))
     full,total=tools(main,cfg)
+    for exe,file,version in [(main,cfg,"V17"),(main,cfg,"V21"),(secondary,vcfg,"V21")]:
+        check_contract_errors(exe,file,version)
     verify_alarm_preview(main,cfg,root)
     for version in ["V16","V17","V18","V19","V20","V21"]:test_lad(main,cfg,version)
     test_lad(secondary,vcfg,"V21")

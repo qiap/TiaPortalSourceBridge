@@ -46,8 +46,9 @@ namespace TiaPortalSourceBridge.Mcp
         {
             PipeSecurity security = new PipeSecurity();
             security.SetAccessRuleProtection(true, false);
-            security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User,
-                PipeAccessRights.FullControl, AccessControlType.Allow));
+            using (var identity = WindowsIdentity.GetCurrent())
+                security.AddAccessRule(new PipeAccessRule(identity.User,
+                    PipeAccessRights.FullControl, AccessControlType.Allow));
 
             byte[] sdBytes = security.GetSecurityDescriptorBinaryForm();
             GCHandle pinned = GCHandle.Alloc(sdBytes, GCHandleType.Pinned);

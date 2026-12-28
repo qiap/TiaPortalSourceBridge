@@ -25,7 +25,7 @@ namespace TiaPortalSourceBridge.Indexing
             var entry=catalogBefore.objects.SingleOrDefault(e=>e.kind=="plc.block" && e.owner==owner &&
                 (e.unit_name??"")==unit && e.group==group && e.name==name);
             if (entry==null) return null;
-            long generation=catalogStamp;
+            string generation=catalogStamp;
             string revision=DirtyRevision();
             return (xml, stamp)=>{
                 if (Encoding.UTF8.GetByteCount(xml)>8*1024*1024) return "too_large";
@@ -35,13 +35,13 @@ namespace TiaPortalSourceBridge.Indexing
                 if (id.object_name!=entry.name || !string.Equals(id.source_version,version,StringComparison.OrdinalIgnoreCase) ||
                     doc.SelectSingleNode("/Document/*[starts-with(local-name(),'SW.Blocks.')]")==null) return "identity_mismatch";
                 if(entry.content_hash==id.hash && entry.state=="ready" && HasSourceFiles(entry) &&
-                   entry.freshness=="live_read_snapshot" && File.GetLastWriteTimeUtc(CatalogFile).Ticks==generation &&
+                   entry.freshness=="live_read_snapshot" && CatalogRevision()==generation &&
                    revision==DirtyRevision() && !Snapshot().Affected(entry)) return "unchanged";
                 var content=ContentIndexer.Parse(xml);
                 string encoded=IndexJson.Serializer().Serialize(content);
                 using (Lock())
                 {
-                    if (!Exists || File.GetLastWriteTimeUtc(CatalogFile).Ticks!=generation ||
+                    if (!Exists || CatalogRevision()!=generation ||
                         revision!=DirtyRevision() || !ReferenceEquals(catalogBefore,Load())) return "conflict";
                     Atomic(Path.Combine(Root,"content",content.hash+".json"),encoded);
                     Atomic(Path.Combine(Root,"source",content.hash+".xml"),xml);

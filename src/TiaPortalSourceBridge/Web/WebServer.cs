@@ -784,11 +784,13 @@ namespace TiaPortalSourceBridge.Web
                     hasIndex = File.Exists(indexPath);
                 }
 
-                var status = new Dictionary<string, object>
+                int currentProcessId;
+            using (var self = Process.GetCurrentProcess()) currentProcessId = self.Id;
+            var status = new Dictionary<string, object>
                 {
                     { "tool_name", "TIA Portal Source Bridge" },
                     { "tool_version", "v" + ProductVersion.Release },
-                    { "server_process_id", Process.GetCurrentProcess().Id },
+                    { "server_process_id", currentProcessId },
                     { "browser_clients", BrowserClientCount() },
                     { "tool_count", _dashboardToolCount },
                     { "portal_discovery", discoveryState },

@@ -82,7 +82,8 @@ namespace TiaPortalSourceBridge.Mcp
                        Equals(IndexProperty(IndexProperty(data,"preflight"),"passed"),false);
                 uncertain=Text(data,"mutation_state")=="unknown" || Yes(data,"outcome_unknown") || Yes(batch,"outcome_unknown") || state=="outcome_unknown" ||
                           Text(data,"execution_state")=="needs_review_unknown_outcome" ||
-                          Text(Value(result,"diagnostic"),"code")=="OPERATION_TIMEOUT";
+                          Text(Value(result,"diagnostic"),"code")=="OPERATION_TIMEOUT" ||
+                          Text(Value(result,"diagnostic"),"code")=="OUTCOME_UNKNOWN";
                 preview=Yes(data,"dry_run") || (tool=="tia_read_logic_patch_plan" &&
                          Text(data,"execution_state")=="not_started") || state=="preview";
                 noChange=Yes(data,"unchanged") || (tool=="tia_update_graph" && Equals(IndexProperty(data,"changed"),false)

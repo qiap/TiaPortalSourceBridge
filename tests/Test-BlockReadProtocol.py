@@ -13,6 +13,23 @@ def rpc(exe,cfg,calls):
     rows=[json.loads(x) for x in p.stdout.splitlines() if x.strip()]
     assert all('result' in x for x in rows),rows
     return [x['result'] for x in rows]
+def check_frames(exe,cfg):
+    # All requests are synthetic protocol operations, including the rejected one.
+    deep='['*256+'{"id":"nested"}'+']'*256
+    frames=[
+        '{"jsonrpc":"2.0","method":"ping"}',
+        '{"jsonrpc":"2.0","id":12,"method":"notifications/initialized"}',
+        '{"jsonrpc":"2.0","method":"ping","params":{"text":"notifications","deep":'+deep+'},"id":"\\u4e2d\\u6587"}',
+        '{"method":"notifications/cancelled","params":{"requestId":12}}',
+        '{"jsonrpc":"2.0","id":null,"method":"ping"}',
+        '{"jsonrpc":"2.0","id":"ok","method":"ping"}']
+    p=subprocess.run([str(exe),'mcp','--config',str(cfg)],input='\n'.join(frames)+'\n',
+                     text=True,capture_output=True,encoding='utf-8-sig',timeout=20,check=True)
+    rows=[json.loads(line) for line in p.stdout.splitlines() if line.strip()]
+    check([row['id'] for row in rows]==[12,'中文',None,'ok'],'stdio ids and notification order')
+    check(rows[0]['error']['code']==-32601,'method prefix cannot suppress request')
+    check(rows[1]['error']['code']==-32700,'over-depth frame was not dispatched')
+    check(all(row.get('result')=={} for row in rows[2:]),'pings after rejected frame')
 with tempfile.TemporaryDirectory(prefix='tia-block-read-') as temp:
     # Windows runners can provide TEMP as RUNNER~1. Match the full .NET path before
     # constructing both project identities, keeping the exact routing assertions.
@@ -31,6 +48,8 @@ with tempfile.TemporaryDirectory(prefix='tia-block-read-') as temp:
         (index/'catalog.json').write_text(json.dumps(dict(schema=1,project_file=project.name,portal_version=version,built_utc='2026-11-01T00:00:00Z',objects=entries,warnings=[])),encoding='utf-8')
     catalog=rpc(v21,configs['V21'][0],[('tools/list',{})])[0]
     (engine/'tool-catalog.json').write_text(json.dumps(catalog['tools']),encoding='utf-8')
+    check_frames(main,configs['V17'][0])
+    check_frames(v21,configs['V21'][0])
     for exe,version in [(main,'V17'),(v21,'V21'),(main,'V21')]:
         cfg,project=configs[version];args=dict(project_path=str(project),plc_name='PLC',group_path='G',read_mode='cache')
         calls=[('tools/list',{}),('tools/call',dict(name='tia_read_block',arguments=dict(args,block_name='A',format='readable'))),('tools/call',dict(name='tia_read_blocks_batch',arguments=dict(args,block_names=['A','Ghost','Missing'])))]

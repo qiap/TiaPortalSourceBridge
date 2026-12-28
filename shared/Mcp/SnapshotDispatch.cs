@@ -27,7 +27,15 @@ namespace TiaPortalSourceBridge.Mcp
             if (AgentOptions.Default.Version != null || request.ContainsKey(AgentOptions.Field)) return false;
             if (!Equals(Value(request,"method"),"tools/call")) return false;
             var parameters = Value(request,"params") as Dictionary<string,object>;
-            try { return CanUseSnapshot(Convert.ToString(Value(parameters,"name")),Value(parameters,"arguments") as Dictionary<string,object>); }
+            try {
+                string name;
+                Dictionary<string,object> args;
+                ReadCallParameters(parameters,out name,out args);
+                CheckControls(args);
+                // Full validation needs the version catalog on the dispatcher thread.
+                foreach (string key in args.Keys) if (EngineFields.Contains(key)) return false;
+                return CanUseSnapshot(name,args);
+            }
             catch (Exception) { return false; } // Let the normal protocol validation report this request.
         }
 
@@ -50,6 +58,20 @@ namespace TiaPortalSourceBridge.Mcp
             return result;
         }
 
+        private static string SnapshotFailure(Dictionary<string,object> result)
+        {
+            var data = Value(result,"structuredContent") as Dictionary<string,object>;
+            const string fallback = "快照读取未完成，请核对索引范围、对象与逐项错误。";
+            if (data == null) return fallback;
+            var items = Value(data,"items") as IEnumerable<Dictionary<string,object>>;
+            foreach (var row in items ?? new[]{data}) {
+                if (!Equals(Value(row,"ok"),false)) continue;
+                string code = StringArg(row,"code");
+                if (code.Length != 0) return "快照读取未完成："+code+"，请核对逐项错误。";
+            }
+            return fallback;
+        }
+
         // Uses a per-call store and serializer. This thread never touches an Openness object or the host's protocol writer.
         internal string ReadSnapshotReply(Dictionary<string,object> request)
         {
@@ -65,12 +87,13 @@ namespace TiaPortalSourceBridge.Mcp
                     result=ReadSnapshot(name,args);
                     if (mode=="compact") CompactResponse(result);
                     bool failed=Equals(Value(result,"isError"),true);
-                    log.Update(failed?"failed":"completed",failed?"快照读取未完成":"读取索引快照完成",true);
+                    log.Update(failed?"failed":"completed",failed?SnapshotFailure(result):"读取索引快照完成",true);
                 } catch (Exception ex) {
                     result=ToolResult("操作失败："+RootMessage(ex),true,null);
                     result["diagnostic"]=ToolTextSummary.Failure(name,args,ex,RootMessage(ex));
                     log.Update("failed",RootMessage(ex),true);
                 }
+                AttachWorkflow(name,args,result,log);
                 ToolTextSummary.Apply(name,args,result);
                 metrics.Attach(result);
                 var json = new JavaScriptSerializer { MaxJsonLength=32*1024*1024 };

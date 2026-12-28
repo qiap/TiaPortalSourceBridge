@@ -6,6 +6,7 @@
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'Build-Assets.ps1')
 $releaseVersion = & (Join-Path $PSScriptRoot 'Get-ReleaseVersion.ps1')
 if (-not $Version) { $Version = $releaseVersion }
 if ($Version -ne $releaseVersion) { throw "Package version must match the source release version ($releaseVersion)." }
@@ -32,7 +33,7 @@ foreach ($edition in @('main','v21')) {
     $bin = Join-Path $dest $binRelative
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sourceRoot 'build-online.ps1') -OutputDirectory $bin -NoSync
     if ($LASTEXITCODE -ne 0) { throw "Build failed: $edition" }
-    Copy-Item -LiteralPath (Join-Path $sourceRoot 'templates') -Destination $dest -Recurse
+    Copy-BridgeAssetTree -Source (Join-Path $sourceRoot 'templates') -Destination (Join-Path $dest 'templates')
     foreach ($name in @('TrustThisTool.ps1','TrustThisTool.bat','Build-ProjectIndex.ps1')) {
         Copy-Item -LiteralPath (Join-Path $sourceRoot $name) -Destination $dest
     }
@@ -45,10 +46,11 @@ foreach ($edition in @('main','v21')) {
     foreach ($name in @('config.json','mcp-config.json')) { [IO.File]::WriteAllText((Join-Path $dest $name), $config, $utf8) }
 }
 Copy-Item -LiteralPath (Join-Path $payload 'engines\v21\mcp-config.json') -Destination (Join-Path $payload 'mcp-config-v21.json')
-foreach ($name in @('web','app.ico','app.png','LaunchWeb.vbs','CreateShortcuts.vbs','创建快捷方式.bat','StartMcp.bat','StartTiaMcp.bat','StartTiaMcpV21.bat',
+Copy-BridgeAssetTree -Source (Join-Path $root 'web') -Destination (Join-Path $payload 'web')
+foreach ($name in @('app.ico','app.png','LaunchWeb.vbs','CreateShortcuts.vbs','创建快捷方式.bat','StartMcp.bat','StartTiaMcp.bat','StartTiaMcpV21.bat',
     'StartOnlineMcp.bat','StopTiaMcp.bat','Invoke-Online.ps1','Invoke-HmiAlarms.ps1','BuildProjectIndex.cmd',
     'Start-AutoResetSimulation.ps1','Start-StandardSimulation.ps1')) {
-    Copy-Item -LiteralPath (Join-Path $root $name) -Destination $payload -Recurse
+    Copy-Item -LiteralPath (Join-Path $root $name) -Destination $payload
 }
 Get-ChildItem -LiteralPath $root -Filter '*.md' -File | Where-Object Name -ne 'AGENTS.md' | Copy-Item -Destination $payload
 $payloadDocs = Join-Path $payload 'docs'
@@ -116,7 +118,8 @@ foreach ($relativeLogPath in @('logs', 'engines\v21\logs')) {
 }
 $thirdParty = Join-Path $payload 'third-party'
 New-Item -ItemType Directory -Force $thirdParty | Out-Null
-Copy-Item -LiteralPath (Join-Path $root 'online-helper') -Destination (Join-Path $thirdParty 'S7OnlineWorker') -Recurse
+Copy-BridgeAssetTree -Source (Join-Path $root 'online-helper') -Destination (Join-Path $thirdParty 'S7OnlineWorker')
+Assert-BridgePayload -Root $payload
 $mutable = @('config.json','mcp-config.json','mcp-config-v21.json')
 $lines = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
     $_.Name -notin $mutable -and $_.Extension -in @('.exe','.dll','.xml','.js','.json','.css','.html','.ico','.png','.ps1','.bat','.vbs','.cmd')
@@ -142,11 +145,13 @@ if (-not $PortableOnly) {
 }
 $zipName = "TiaPortalSourceBridge-$Version-Portable.zip"
 $zip = Join-Path $stage $zipName
+Assert-BridgePayload -Root $payload
 Compress-Archive -LiteralPath $payload -DestinationPath $zip -CompressionLevel Optimal -Force
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
     $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\','/') })
+    Assert-BridgeArchiveEntries -Names $entries
     if ($entries -match '(^|/)(logs|simulation-sessions|vm-access|\.ssh)(/|$)|\.log$|/vm-connection[^/]*\.json$') { throw 'Portable ZIP contains runtime artifacts or local pairing data.' }
     foreach ($vmFile in @('scripts/Start-VmDashboard.ps1','scripts/Connect-VmDashboard.ps1','scripts/VmAutoConnect.ps1','scripts/Install-VmHostKey.ps1','scripts/Test-VmSshSetup.ps1','虚拟机启动看板.bat','连接虚拟机看板.bat','虚拟机启用SSH.bat','虚拟机SSH诊断.bat','虚拟机安装宿主机公钥.bat')) {
         if ("TiaPortalSourceBridge-$Version-Portable/$vmFile" -cnotin $entries) { throw "Portable ZIP is missing VM component: $vmFile" }

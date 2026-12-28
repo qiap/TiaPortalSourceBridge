@@ -12,7 +12,7 @@ const model={name:'Process',width:800,height:480,read_only:false,reasons:[],cont
  if(a==='preview')data={id:'plan',fingerprint:'fp',differences:JSON.parse(b.changes_json).map(c=>({control:'启动按钮',field:c.key,before:'old',after:c.value}))};if(a==='preview_batch')data={id:'batch-plan',fingerprint:'batch-fp',differences:JSON.parse(b.pages_json).flatMap((p,i)=>JSON.parse(p.changes_json).map(c=>({page:'Page'+i,change:{control:'启动按钮',field:c.key,before:'old',after:c.value}})))};if(a==='apply')data=noop?{unchanged:true,compiled:false,verified:true,saved:false,stage_ms:{checking:12,importing:10},import_result:{success_count:2,failure_count:0,changed_count:0}}:{compiled:true,error_count:0,warning_count:2,verified:true,saved:true,import_result:{success_count:1,failure_count:0}};
  const id='job'+calls.length;jobs.set(id,data);if(a==='apply')pending.add(id);return route.fulfill({status:202,json:{job_id:id}});
  });
- await page.goto('http://localhost/');await page.evaluate(()=>{window.currentStatus={active_project:'E:/Fixture.ap17',target_plc:'PLC',target_token:'token'};window.switchTab=()=>{};});await page.addScriptTag({content:fs.readFileSync(path.join(root,'web/hmi-editor.js'),'utf8')});
+ await page.goto('http://localhost/');await page.evaluate(()=>{window.currentStatus={active_project:'E:/Fixture.ap17',target_plc:'PLC',target_token:'token'};window.switchTab=()=>{};});for(const file of ['job-tracking.js','hmi-editor.js'])await page.addScriptTag({content:fs.readFileSync(path.join(root,'web',file),'utf8')});
  await page.locator('#heDevices').click();await page.waitForFunction(()=>document.querySelectorAll('#heHmi option').length===2);await page.locator('#heHmi').selectOption('Station / HMI');await page.locator('#heCatalog').click();await page.waitForFunction(()=>document.querySelectorAll('#hePage option').length===4);await page.locator('#hePage').selectOption('0');await page.locator('#heRead').click();await page.locator('#heControls button').click();
  assert.equal(await page.locator('[data-field="tag"] option').count(),2);count++;
  await page.locator('[data-field="t"]').fill('<img src=x> 中文');await page.locator('[data-field="t"]').blur();assert.equal(await page.locator('#heDiff img').count(),0);assert.equal(await page.locator('#hePage').isDisabled(),true);count++;
@@ -22,9 +22,34 @@ const model={name:'Process',width:800,height:480,read_only:false,reasons:[],cont
  await page.locator('[data-field="t"]').fill('新文字');await page.locator('[data-field="t"]').blur();assert.equal(await page.locator('#heApply').isDisabled(),true);assert.equal(await page.locator('#heConfirm').isChecked(),false);count++;
  await page.locator('#hePreview').click();await page.waitForFunction(()=>document.getElementById('heStatus').textContent.includes('校验通过'));await page.locator('#heConfirm').check();
  const out=path.join(root,'.work/hmi-editor-checks');fs.mkdirSync(out,{recursive:true});await page.screenshot({path:path.join(out,'desktop.png'),fullPage:true});
- await page.locator('#heApply').click();await page.waitForFunction(()=>document.getElementById('heStatus').textContent.includes('编译 HMI'));count++;await page.waitForFunction(()=>document.getElementById('heResult').textContent.includes('已保存'));assert.equal(calls.filter(c=>c.a==='apply').length,1);assert.equal(calls.find(c=>c.a==='apply').b.fingerprint,'fp');assert.equal(await page.locator('#heApply').isDisabled(),true);count++;
+ await page.locator('#heApply').click();await page.waitForFunction(()=>document.getElementById('heStatus').textContent.includes('编译 HMI'));count++;
+ const submittedId=await page.inputValue('#heJobId');
+ await page.click('#heStop');
+ assert.equal(await page.inputValue('#heJobId'),submittedId);
+ assert.match(await page.textContent('#heStatus'),/仅停止前端跟踪，未取消后台执行/);
+ assert.ok(await page.isDisabled('#heApply'));
+ await page.click('#heCheck');
+ count++;
+ await page.waitForFunction(()=>document.getElementById('heResult').textContent.includes('已保存'));assert.equal(calls.filter(c=>c.a==='apply').length,1);assert.equal(calls.find(c=>c.a==='apply').b.fingerprint,'fp');assert.equal(await page.locator('#heApply').isDisabled(),true);count++;
 
- for(const index of ['0','2']){await page.locator('#hePage').selectOption(index);await page.locator('#heRead').click();await page.locator('#heControls button').click();await page.locator('[data-field="t"]').fill('批量修改'+index);await page.locator('[data-field="t"]').blur();await page.locator('#heQueueAdd').click();}
+ for(const index of ['0','2']){await page.locator('#hePage').selectOption(index);await page.locator('#heRead').click();await page.locator('#heControls button').click();await page.locator('[data-field="t"]').fill('批量修改'+index);await page.locator('[data-field="t"]').blur();
+   if(index==='0'){
+     // Editing after a paused apply invalidates its completion callback, not the job receipt.
+     await page.click('#hePreview');
+     await page.waitForFunction(()=>document.getElementById('heStatus').textContent.includes('校验通过'));
+     await page.check('#heConfirm');await page.click('#heApply');
+     await page.waitForFunction(()=>document.getElementById('heStatus').textContent.includes('编译 HMI'));
+     await page.click('#heStop');
+     const text=page.locator('[data-field="t"]');
+     await text.fill('跟踪停止后的新草稿');await text.blur();
+     await page.click('#heCheck');
+     await page.waitForFunction(()=>document.getElementById('heStatus').textContent.includes('已取得任务结果'));
+     assert.equal(await text.inputValue(),'跟踪停止后的新草稿');
+     assert.equal(calls.filter(c=>c.a==='apply').length,2);
+     assert.ok(await page.isDisabled('#heApply'));count++;
+   }
+   await page.locator('#heQueueAdd').click();
+ }
  assert.equal(await page.locator('#heQueue button').count(),2);assert.equal(await page.locator('#heHmi').isDisabled(),true);assert.equal(await page.locator('#hePreview').isDisabled(),false);count++;
  await page.locator('#hePreview').click();await page.waitForFunction(()=>document.getElementById('heStatus').textContent.includes('校验通过'));const batchCall=calls.find(c=>c.a==='preview_batch');assert.equal(JSON.parse(batchCall.b.pages_json).length,2);assert.ok(!JSON.stringify(batchCall).includes('<Document'));assert.ok((await page.locator('#heDiff').textContent()).includes('Page1'));count++;
  noop=true;await page.locator('#heConfirm').check();await page.locator('#heApply').click();await page.waitForFunction(()=>document.getElementById('heStatus').textContent.includes('内容无变化'));assert.equal(await page.locator('#heQueue button').count(),0);assert.ok((await page.locator('#heResult').textContent()).includes('跳过导入、编译和保存'));assert.ok((await page.locator('#heResult').textContent()).includes('阶段耗时'));count++;

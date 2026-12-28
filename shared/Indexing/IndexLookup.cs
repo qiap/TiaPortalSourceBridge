@@ -27,7 +27,7 @@ namespace TiaPortalSourceBridge.Indexing
         private readonly Dictionary<string, List<ReferenceHit>> referenceLookup = new Dictionary<string, List<ReferenceHit>>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, HashSet<string>> definitionLookup = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, IndexEntry> entriesById;
-        private long planCatalogStamp;
+        private string planCatalogStamp;
         private readonly Dictionary<string, string[]> rankedPlans = new Dictionary<string, string[]>();
         private readonly Dictionary<string, string[]> contextPlans = new Dictionary<string, string[]>();
         private static string PlanKey(string query, int limit, string kind, string owner, string group)

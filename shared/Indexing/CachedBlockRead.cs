@@ -27,7 +27,7 @@ namespace TiaPortalSourceBridge.Indexing
         internal Dictionary<string,object>[] CachedBlocks(string owner, string unit, string group, string[] names)
         {
             if (string.IsNullOrWhiteSpace(owner)) throw new ArgumentException("缓存读取必须指定完整 plc_name；不会猜测目标 PLC。");
-            var catalog = Load(); long stamp = File.GetLastWriteTimeUtc(CatalogFile).Ticks;
+            var catalog = Load(); string stamp = catalogStamp;
             string revision = DirtyRevision(); var snapshot = Snapshot();
             var candidates = catalog.objects.Where(e => e.kind == "plc.block" && e.owner == owner && (e.unit_name ?? "") == unit
                 && (group.Length == 0 || string.Equals(e.group, group.Trim('/'),StringComparison.OrdinalIgnoreCase))).ToArray();
@@ -61,7 +61,7 @@ namespace TiaPortalSourceBridge.Indexing
                 catch(UnauthorizedAccessException ex) { row["code"]="CACHE_ACCESS_DENIED";row["error"]=ex.Message;row["payload_complete"]=false; }
                 result.Add(row);
             }
-            if(stamp!=File.GetLastWriteTimeUtc(CatalogFile).Ticks || revision!=DirtyRevision())throw new IOException("读取期间缓存发生变化，请重新读取。");
+            if(stamp!=CatalogRevision() || revision!=DirtyRevision())throw new IOException("读取期间缓存发生变化，请重新读取。");
             return result.ToArray();
         }
     }

@@ -90,6 +90,7 @@ internal static class OnlineWorker
     {
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
         var json = new JavaScriptSerializer();
+        int timeoutMs = 5000; // Keep compatibility with older callers.
         string line;
         try
         {
@@ -103,6 +104,12 @@ internal static class OnlineWorker
                     if (op == "connect")
                     {
                         if (thread != null) throw new InvalidOperationException("Use a fresh S7ONLINE worker to reconnect.");
+                        object requested;
+                        if (args.TryGetValue("timeout_ms", out requested)) {
+                            if (!(requested is int) || (int)requested < 1000 || (int)requested > 30000)
+                                throw new ArgumentOutOfRangeException("timeout_ms");
+                            timeoutMs = (int)requested;
+                        }
                         IPAddress ip = IPAddress.Parse(Convert.ToString(args["ip"]));
                         int rack = Convert.ToInt32(args["rack"]), slot = Convert.ToInt32(args["slot"]);
                         var pending = replies.Begin(null);
@@ -125,7 +132,7 @@ internal static class OnlineWorker
                         thread.IsBackground = true;
                         thread.SetApartmentState(ApartmentState.STA);
                         thread.Start();
-                        replies.Wait(pending, 5000);
+                        replies.Wait(pending, timeoutMs);
                         value = true;
                     }
                     else if (op == "exchange")
@@ -136,7 +143,7 @@ internal static class OnlineWorker
                         var pending = replies.Begin((pdu[4] << 8) | pdu[5]);
                         var window = Volatile.Read(ref pump);
                         window.BeginInvoke(new Action(delegate { if (replies.IsPending(pending)) window.SendPdu(pdu); }));
-                        value = Convert.ToBase64String(replies.Wait(pending, 5000));
+                        value = Convert.ToBase64String(replies.Wait(pending, timeoutMs));
                     }
                     else if (op == "close") { Close(); value = true; }
                     else throw new ArgumentException("Unknown operation.");
@@ -168,8 +175,8 @@ internal static class OnlineWorker
     {
         replies.Fail("S7ONLINE worker closed.");
         var window = Interlocked.Exchange(ref pump, null);
-        if (window == null || thread == null || !thread.IsAlive) return;
-        try { window.BeginInvoke(new Action(window.Shutdown)); }
+        if (thread == null || !thread.IsAlive) return;
+        try { if (window != null) window.BeginInvoke(new Action(window.Shutdown)); }
         catch (InvalidOperationException) { /* handle already closed */ }
         thread.Join(1500);
     }

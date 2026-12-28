@@ -1,5 +1,6 @@
-param([string]$OutputDirectory = (& (Join-Path $PSScriptRoot 'Get-PackageOutput.ps1') -LegacyV17), [switch]$LegacyV17)
+﻿param([string]$OutputDirectory = (& (Join-Path $PSScriptRoot 'Get-PackageOutput.ps1') -LegacyV17), [switch]$LegacyV17)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Build-Assets.ps1')
 if (-not $LegacyV17) {
     throw 'This is the legacy V17-only package script. Use scripts/Build-Installer.ps1 for the full matching Portable ZIP and installer, or explicitly pass -LegacyV17 for this limited archive.'
 }
@@ -19,7 +20,7 @@ $sourceBin = Join-Path $toolRoot 'src\TiaPortalSourceBridge\bin\Release\net48'
 foreach ($file in @('TiaPortalSourceBridge.exe','S7OnlineWorker.exe')) {
     Copy-Item -LiteralPath (Join-Path $sourceBin $file) -Destination $binRoot
 }
-Copy-Item -LiteralPath (Join-Path $toolRoot 'templates') -Destination (Join-Path $binRoot 'templates') -Recurse
+Copy-BridgeAssetTree -Source (Join-Path $toolRoot 'templates') -Destination (Join-Path $binRoot 'templates')
 foreach ($file in @('OpenTool.bat','StartMcp.bat','StartTiaMcp.bat','双击这里打开.bat','TIA源码工具.bat',
     'TrustThisTool.bat','TrustThisTool.ps1','Build-ProjectIndex.ps1','BuildProjectIndex.cmd','建立工程索引.bat',
     'Invoke-Online.ps1','BATCH_XML_IMPORT.md','CAPABILITIES.md','ONLINE_README.md','PROJECT_INDEX.md','MULTI_PROJECT.md')) {
@@ -99,11 +100,16 @@ foreach ($batchFile in Get-ChildItem -LiteralPath $packageRoot -Filter *.bat -Fi
     $contents = [IO.File]::ReadAllText($batchFile.FullName)
     [IO.File]::WriteAllText($batchFile.FullName, $contents, [Text.Encoding]::ASCII)
 }
+Assert-BridgePayload -Root $packageRoot
 $manifest = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File | ForEach-Object {
     [ordered]@{path=$_.FullName.Substring($packageRoot.Length+1);bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
 })
 Write-PackageText 'manifest-sha256.json' (ConvertTo-Json -InputObject $manifest -Depth 4)
 $zipPath = $packageRoot + '.zip'
 Compress-Archive -LiteralPath $packageRoot -DestinationPath $zipPath -CompressionLevel Optimal
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+try { Assert-BridgeArchiveEntries -Names @($archive.Entries | ForEach-Object FullName) }
+finally { $archive.Dispose() }
 [pscustomobject]@{directory=$packageRoot;zip=$zipPath;file_count=$manifest.Count+1;zip_bytes=(Get-Item -LiteralPath $zipPath).Length;
     unpacked_bytes=(Get-ChildItem -LiteralPath $packageRoot -Recurse -File | Measure-Object Length -Sum).Sum} | ConvertTo-Json

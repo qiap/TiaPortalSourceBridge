@@ -31,7 +31,7 @@ For the current tool list and parameters, use the dashboard's **MCP tool diction
 
 You do not need to download the source or compile the application. Choose either package:
 
-**[v4.23.0](docs/Release-4.23.0.md)** improves MCP queue handling, read recovery and Openness registration checks for both engines. Tool counts and the ten-minute dashboard interval are unchanged. Until publication, use All releases for available builds.
+**[v4.23.1](docs/Release-4.23.1.md)** improves response matching for large requests, late write reconciliation and cross-engine validation. You can pause job tracking and resume by ID.
 
 v4.22.0 adds optional local approval for selected previews, LAD wiring differences and offline Boolean comparisons. Use `tia_test_lad` to compare two networks and `tia_get_change_review` to check a review. Dashboard approval never triggers a write. Approval is off by default. The full list has 103 tools by default, and the compact list has 27. Save the local profile under MCP tools and reconnect, or use `mcp-client --profile compact [--portal-version V17]`.
 
@@ -41,12 +41,13 @@ The bridge selects the Openness API for each V16–V21 project. The v4.16.0 rele
 
 | Package | Download | How to run |
 | --- | --- | --- |
-| Portable ZIP | [Download v4.23.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/TiaPortalSourceBridge-4.23.0-Portable.zip) | Extract the entire archive, then double-click `WebDashboard.cmd` or `LaunchWeb.vbs` |
-| Windows installer | [Download v4.23.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/TiaPortalSourceBridge-4.23.0-Setup.exe) | Run the installer, then open the application from the desktop or Start menu |
+| Portable ZIP | [Download v4.23.1 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.1/TiaPortalSourceBridge-4.23.1-Portable.zip) | Extract the entire archive, then double-click `WebDashboard.cmd` or `LaunchWeb.vbs` |
+| Windows installer | [Download v4.23.1 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.1/TiaPortalSourceBridge-4.23.1-Setup.exe) | Run the installer, then open the application from the desktop or Start menu |
 
 Both packages include the V16–V20 engine and the dedicated V21 engine, default configuration, and runtime templates. Open your project in TIA Portal first, then select the project and PLC in the dashboard. The target computer must meet the requirements below.
 
-[All releases and release notes](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.23.0 release notes (Chinese)](docs/Release-4.23.0.md) · [SHA-256 hashes for both downloads](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/SHA256SUMS.txt).
+[All releases and release notes](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.23.1 release notes (Chinese)](docs/Release-4.23.1.md) · [SHA-256 hashes for both downloads](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.1/SHA256SUMS.txt).
+
 
 GitHub's **Code → Download ZIP** and the automatically generated **Source code** release archives contain source code, not a ready-to-run application. For portable use, download **Portable.zip** above. The EXE installer is currently unsigned.
 

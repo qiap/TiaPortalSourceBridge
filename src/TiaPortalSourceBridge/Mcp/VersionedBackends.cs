@@ -154,6 +154,22 @@ namespace TiaPortalSourceBridge.Mcp
             }
             return _mergedToolDefinitions = definitions.Values.Cast<object>().ToArray();
         }
+        // These workers have no project path. Only explicit aggregate status reads
+        // reconcile their late replies. Never retry a simulation command here.
+        private void AddLocalWorkerStatus(Dictionary<string, object> result, Dictionary<string, object> args)
+        {
+            if (_localWorkers.Count == 0 || StringArg(args, "project_path").Length != 0) return;
+            var data = Value(result, "structuredContent") as Dictionary<string,object>;
+            string version = PortalRoute.Requested(args);
+            if (data != null) data["local_workers"] = _localWorkers
+                .Where(pair => version == null || pair.Key == version)
+                .Select(pair => {
+                    var state = pair.Value.Describe();
+                    state["portal_version"] = pair.Key;
+                    return state;
+                }).ToArray();
+        }
+
         private bool TryVersionedLocalCall(string name, Dictionary<string, object> arguments, out Dictionary<string, object> result)
         {
             result = null;
@@ -172,7 +188,18 @@ namespace TiaPortalSourceBridge.Mcp
                 throw new ArgumentException("该扩展仿真工具尚未适配 V21，请使用 V21 的 status/start/stop/download 接口。");
 
             IProjectWorker worker;
-            if (!_localWorkers.TryGetValue(version, out worker))
+            if (_localWorkers.TryGetValue(version, out worker))
+            {
+                var child = worker as ProjectWorker;
+                if (child != null && child.CanRenewForRead(name, arguments))
+                {
+                    var replacement = CreateVersionedWorker("local:" + version);
+                    _localWorkers[version] = replacement;
+                    worker.Dispose();
+                    worker = replacement;
+                }
+            }
+            else
             {
                 worker = CreateVersionedWorker("local:" + version);
                 _localWorkers.Add(version, worker);

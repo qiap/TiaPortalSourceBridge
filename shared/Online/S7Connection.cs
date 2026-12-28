@@ -31,14 +31,19 @@ namespace TiaPortalSourceBridge.Online
             {
                 worker.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) Console.Error.WriteLine("S7ONLINE: " + e.Data); };
                 worker.BeginErrorReadLine();
-                Request(new { op = "connect", ip = ip, rack = rack, slot = slot });
+                Request(new { op = "connect", ip = ip, rack = rack, slot = slot, timeout_ms = timeoutMs });
             }
             catch { Dispose(); throw; }
         }
+        private async Task<string> ExchangeFrame(string frame)
+        {
+            await worker.StandardInput.WriteLineAsync(frame).ConfigureAwait(false);
+            await worker.StandardInput.FlushAsync().ConfigureAwait(false);
+            return await worker.StandardOutput.ReadLineAsync().ConfigureAwait(false);
+        }
         private object Request(object request)
         {
-            worker.StandardInput.WriteLine(json.Serialize(request)); worker.StandardInput.Flush();
-            var read = worker.StandardOutput.ReadLineAsync();
+            var read = ExchangeFrame(json.Serialize(request));
             if (!read.Wait(timeout))
             {
                 read.ContinueWith(t => { var observed = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);

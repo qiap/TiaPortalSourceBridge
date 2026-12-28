@@ -29,7 +29,13 @@ namespace TiaPortalSourceBridge.Mcp
         private readonly ProjectRouter _projects;
         private readonly SimulationTools _simulation;
         private HashSet<string> _knownTools;
-        internal bool PendingHostRequest { get { return _projects != null && _projects.HasPendingRequests; } }
+        internal bool PendingHostRequest
+        {
+            get {
+                return (_projects != null && (_projects.HasPendingRequests || _projects.NeedsLocalReconciliation))
+                    || _localWorkers.Values.OfType<ProjectWorker>().Any(w => w.AwaitingLateResult);
+            }
+        }
 
         public McpServer(string configPath, bool projectWorker = false, bool preferSharedHost = false)
         {
@@ -80,7 +86,9 @@ namespace TiaPortalSourceBridge.Mcp
                 }
                 catch (Exception ex)
                 {
-                    WriteError(null, -32700, "Parse error: " + RootMessage(ex));
+                    object id;
+                    if (RpcEnvelope.ShouldReplyToRejection(line, out id))
+                        WriteError(id, -32700, "Parse error: " + RootMessage(ex));
                 }
             }
             return 0;
@@ -109,7 +117,7 @@ namespace TiaPortalSourceBridge.Mcp
             Dictionary<string, object> parameters = Value(request, "params") as Dictionary<string, object>
                 ?? new Dictionary<string, object>();
 
-            if (method == "notifications/initialized" || method.StartsWith("notifications/", StringComparison.Ordinal))
+            if (RpcEnvelope.IsNotification(request))
             {
                 return;
             }
@@ -142,9 +150,10 @@ namespace TiaPortalSourceBridge.Mcp
             }
             if (method == "tools/call")
             {
-                string name = Convert.ToString(Value(parameters, "name") ?? "");
-                Dictionary<string, object> arguments = Value(parameters, "arguments") as Dictionary<string, object>
-                    ?? new Dictionary<string, object>();
+                string name;
+                Dictionary<string,object> arguments;
+                try { ReadCallParameters(parameters,out name,out arguments); }
+                catch (ArgumentException ex) { WriteError(id,-32602,ex.Message); return; }
                 using (var metrics = OperationMetrics.Begin())
                 {
                     var result = AgentDispatch(view,ref name,ref arguments);
@@ -224,7 +233,11 @@ namespace TiaPortalSourceBridge.Mcp
                 return ToolResult("本机 PLCSIM Advanced 操作结果。", failed, value);
             }
             if (_projects != null && name != "tia_generate_lad" && name != "tia_generate_graph" && name != "tia_generate_hmi_configuration" && name != "tia_patch_graph")
-                return _projects.Call(name, args);
+            {
+                var routed = _projects.Call(name, args);
+                if (name == "tia_connection_status" || name == "tia_list_connections") AddLocalWorkerStatus(routed, args);
+                return routed;
+            }
             if (name == "tia_connection_status" || name == "tia_list_connections")
             {
                 bool alive = _session != null && _session.IsAlive();
@@ -967,15 +980,6 @@ namespace TiaPortalSourceBridge.Mcp
             {
                 throw new InvalidOperationException(action + "。确认后请把 confirm 设为 true 再调用。");
             }
-        }
-
-        private static bool BoolArg(Dictionary<string, object> args, string name, bool defaultValue)
-        {
-            object value = Value(args, name);
-            if (value == null) return defaultValue;
-            if (value is bool) return (bool)value;
-            bool parsed;
-            return bool.TryParse(Convert.ToString(value), out parsed) ? parsed : defaultValue;
         }
 
         private static string[] StringArrayArg(Dictionary<string, object> args, string name)

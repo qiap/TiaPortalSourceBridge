@@ -12,7 +12,7 @@ namespace TiaPortalSourceBridge.Mcp
     {
         private static string PipeName
         {
-            get { return "TiaPortalSourceBridge-" + WindowsIdentity.GetCurrent().User.Value.Replace('-', '_'); }
+            get { using (var identity = WindowsIdentity.GetCurrent()) return "TiaPortalSourceBridge-" + identity.User.Value.Replace('-', '_'); }
         }
 
         private static string OnlinePipeName { get { return PipeName + "-Online"; } }

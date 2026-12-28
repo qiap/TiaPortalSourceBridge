@@ -20,13 +20,20 @@
     // Requests with private headers, custom cancellation or fetch options keep independent lifetimes.
     const share = safe && Object.keys(options).every(k => k === 'cache' || k === 'bridgeTimeout');
     const generation=scope;
+    const targetRead = method === 'GET' && (path === '/api/index/summary' || path === '/api/status');
+    function checkTarget(response) {
+      if (!targetRead || generation === scope) return;
+      if (response && response.body) response.body.cancel().catch(() => {});
+      throw new DOMException('目标已变化','AbortError');
+    }
     const key = JSON.stringify([scope,input,options.cache,options.bridgeTimeout]);
     if (share && pending.has(key)) {
       counters.joined++;
       return pending.get(key).then(r => r.clone());
     }
     const {bridgeTimeout,...init}=options;
-    const duration=bridgeTimeout || (safe ? 10000 : path === '/api/shutdown' ? 15000 : 600000);
+    // Default engineering worker limit plus queue and final response allowance.
+    const duration=bridgeTimeout || (safe ? 10000 : path === '/api/shutdown' ? 15000 : 700000);
     let timer, fallback, signal;
     const caller = init.signal;
     const forwardAbort = () => fallback.abort(caller.reason);
@@ -47,7 +54,6 @@
       }
     }
     function finish(response) {
-      if (generation !== scope && path === '/api/index/summary') throw new DOMException('目标已变化','AbortError');
       if (!fallback || !response.body) { release(); return response; }
       const reader=response.body.getReader();
       return new Response(new ReadableStream({
@@ -66,9 +72,11 @@
         counters.sent++;
         try {
           const response = await send(input, {...init,signal});
+          checkTarget(response);
           if (!safe || attempt || ![502,503,504].includes(response.status)) return finish(response);
           if (response.body) await response.body.cancel();
         } catch (error) {
+          checkTarget();
           if (signal.aborted || !safe || attempt || !(error instanceof TypeError)) {
             if (method !== 'GET' && (signal.aborted || error instanceof TypeError))
               throw new Error('未收到完整响应，请核对任务记录或实际状态。' + (error.message || ''));
@@ -77,6 +85,7 @@
         }
         await new Promise(resolve => setTimeout(resolve, 300));
         if (signal.aborted) throw signal.reason;
+        checkTarget();
         counters.retried++;
       }
     }

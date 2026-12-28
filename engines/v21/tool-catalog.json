@@ -1,5 +1,126 @@
 [
     {
+        "name":  "tia_test_lad",
+        "description":  "只读 LAD 离线对照。仅解析提供的 XML，不访问博途或 PLC。可遍历至多 10 个布尔输入，或提供自定义用例。结果仅代表当前网络。",
+        "inputSchema":  {
+                            "type":  "object",
+                            "properties":  {
+                                               "before_xml":  {
+                                                                  "type":  "string",
+                                                                  "description":  "改前单块 SimaticML XML，或单独测试的块 XML。"
+                                                              },
+                                               "after_xml":  {
+                                                                 "type":  "string",
+                                                                 "description":  "改后同名同类型块 XML，可省略。"
+                                                             },
+                                               "network":  {
+                                                               "type":  "integer",
+                                                               "minimum":  0,
+                                                               "maximum":  256,
+                                                               "description":  "从 1 开始，默认 1。填 0 仅列出网络与差异。"
+                                                           },
+                                               "cases":  {
+                                                             "type":  "array",
+                                                             "minItems":  1,
+                                                             "maxItems":  1024,
+                                                             "description":  "按 inputs 给齐布尔值，可用 expected 检查改后输出。省略自动遍历。",
+                                                             "items":  {
+                                                                           "type":  "object",
+                                                                           "properties":  {
+                                                                                              "label":  {
+                                                                                                            "type":  "string",
+                                                                                                            "description":  "用例名称"
+                                                                                                        },
+                                                                                              "inputs":  {
+                                                                                                             "type":  "object",
+                                                                                                             "additionalProperties":  {
+                                                                                                                                          "type":  "boolean"
+                                                                                                                                      }
+                                                                                                         },
+                                                                                              "expected":  {
+                                                                                                               "type":  "object",
+                                                                                                               "additionalProperties":  {
+                                                                                                                                            "type":  "boolean"
+                                                                                                                                        }
+                                                                                                           }
+                                                                                          },
+                                                                           "required":  [
+                                                                                            "inputs"
+                                                                                        ],
+                                                                           "additionalProperties":  false
+                                                                       }
+                                                         },
+                                               "max_rows":  {
+                                                                "type":  "integer",
+                                                                "minimum":  1,
+                                                                "maximum":  1024,
+                                                                "description":  "默认展示 32 行，优先返回存在差异或断言失败的用例。统计覆盖所有用例。"
+                                                            },
+                                               "response_mode":  {
+                                                                     "type":  "string",
+                                                                     "enum":  [
+                                                                                  "full",
+                                                                                  "compact"
+                                                                              ],
+                                                                     "description":  "默认 full 保持兼容；compact 不在文本内容中重复 structuredContent 已包含的 XML/源码，减少响应体积。"
+                                                                 }
+                                           },
+                            "required":  [
+                                             "before_xml"
+                                         ],
+                            "additionalProperties":  false
+                        },
+        "annotations":  {
+                            "title":  "tia_test_lad",
+                            "readOnlyHint":  true,
+                            "destructiveHint":  false,
+                            "idempotentHint":  true,
+                            "openWorldHint":  false
+                        }
+    },
+    {
+        "name":  "tia_get_change_review",
+        "description":  "只读查询本机 AI 变更审批状态，不能批准或执行。必须提供原工程、PLC 和审批编号。",
+        "inputSchema":  {
+                            "type":  "object",
+                            "properties":  {
+                                               "project_path":  {
+                                                                    "type":  "string",
+                                                                    "description":  "原工程绝对路径。"
+                                                                },
+                                               "plc_name":  {
+                                                                "type":  "string",
+                                                                "description":  "预览中返回的目标 PLC 完整名称。"
+                                                            },
+                                               "review_id":  {
+                                                                 "type":  "string",
+                                                                 "description":  "预览中 review.id 的值。"
+                                                             },
+                                               "response_mode":  {
+                                                                     "type":  "string",
+                                                                     "enum":  [
+                                                                                  "full",
+                                                                                  "compact"
+                                                                              ],
+                                                                     "description":  "默认 full 保持兼容；compact 不在文本内容中重复 structuredContent 已包含的 XML/源码，减少响应体积。"
+                                                                 }
+                                           },
+                            "required":  [
+                                             "project_path",
+                                             "plc_name",
+                                             "review_id"
+                                         ],
+                            "additionalProperties":  false
+                        },
+        "annotations":  {
+                            "title":  "tia_get_change_review",
+                            "readOnlyHint":  true,
+                            "destructiveHint":  false,
+                            "idempotentHint":  true,
+                            "openWorldHint":  false
+                        }
+    },
+    {
         "name":  "tia_get_programming_preferences",
         "description":  "读取控制中心保存的新程序默认语言和代码组织偏好。每个新任务可重新读取，无需连接工程。",
         "inputSchema":  {
@@ -43,12 +164,14 @@
                                                          },
                                                "offset":  {
                                                               "type":  "integer",
-                                                              "minimum":  0
+                                                              "minimum":  0,
+                                                              "description":  "起始位置，续页用上次返回的偏移。"
                                                           },
                                                "limit":  {
                                                              "type":  "integer",
                                                              "minimum":  1,
-                                                             "maximum":  100
+                                                             "maximum":  100,
+                                                             "description":  "单页条目上限。"
                                                          },
                                                "response_mode":  {
                                                                      "type":  "string",
@@ -1611,7 +1734,7 @@
                                                               },
                                                "read_mode":  {
                                                                  "type":  "string",
-                                                                 "description":  "live（默认）或 cache；缓存只用于分析，不作为写入基准"
+                                                                 "description":  "auto 默认离线读工程、在线读快照。live 强制读工程，cache 只读快照，快照不能作为写入基准"
                                                              },
                                                "format":  {
                                                               "type":  "string",
@@ -1619,12 +1742,14 @@
                                                           },
                                                "network_offset":  {
                                                                       "type":  "integer",
-                                                                      "minimum":  0
+                                                                      "minimum":  0,
+                                                                      "description":  "从 0 开始，续读用 next_network_offset。"
                                                                   },
                                                "network_limit":  {
                                                                      "type":  "integer",
                                                                      "minimum":  1,
-                                                                     "maximum":  20
+                                                                     "maximum":  20,
+                                                                     "description":  "每块每页网络数，1–20，默认 5。"
                                                                  },
                                                "group_path":  {
                                                                   "type":  "string",
@@ -1684,11 +1809,12 @@
                                                                    "maxItems":  30,
                                                                    "items":  {
                                                                                  "type":  "string"
-                                                                             }
+                                                                             },
+                                                                   "description":  "1–30 个不重复的块名。"
                                                                },
                                                "read_mode":  {
                                                                  "type":  "string",
-                                                                 "description":  "live（默认）或 cache（只读快照，不连接博途）"
+                                                                 "description":  "auto 默认离线读工程、在线读快照，仅供分析。live 强制读工程，cache 只读快照。"
                                                              },
                                                "format":  {
                                                               "type":  "string",
@@ -1696,12 +1822,14 @@
                                                           },
                                                "network_offset":  {
                                                                       "type":  "integer",
-                                                                      "minimum":  0
+                                                                      "minimum":  0,
+                                                                      "description":  "从 0 开始，续读用 next_network_offset。"
                                                                   },
                                                "network_limit":  {
                                                                      "type":  "integer",
                                                                      "minimum":  1,
-                                                                     "maximum":  20
+                                                                     "maximum":  20,
+                                                                     "description":  "每块每页网络数，1–20，默认 5。"
                                                                  },
                                                "response_mode":  {
                                                                      "type":  "string",
@@ -2282,6 +2410,14 @@
                                                                      "type":  "string",
                                                                      "description":  "可选：读取时返回的 graph_hash；内容已变化则拒绝写入"
                                                                  },
+                                               "require_approval":  {
+                                                                        "type":  "boolean",
+                                                                        "description":  "预检时提交本机看板人工审批，执行时保留此参数。"
+                                                                    },
+                                               "review_id":  {
+                                                                 "type":  "string",
+                                                                 "description":  "执行时使用预览返回的 review.id，且必须保留 expected_hash。"
+                                                             },
                                                "dry_run":  {
                                                                "type":  "boolean",
                                                                "description":  "默认 true；false 且 confirm=true 才写入"
@@ -2497,7 +2633,8 @@
                                                "new_block_number":  {
                                                                         "type":  "integer",
                                                                         "minimum":  1,
-                                                                        "maximum":  65535
+                                                                        "maximum":  65535,
+                                                                        "description":  "新块编号，请核对占用情况。"
                                                                     },
                                                "response_mode":  {
                                                                      "type":  "string",
@@ -2539,7 +2676,8 @@
                                                "block_number":  {
                                                                     "type":  "integer",
                                                                     "minimum":  1,
-                                                                    "maximum":  65535
+                                                                    "maximum":  65535,
+                                                                    "description":  "目标程序块编号。"
                                                                 },
                                                "block_type":  {
                                                                   "type":  "string",
@@ -3139,7 +3277,8 @@
                                                                     "enum":  [
                                                                                  "catalog",
                                                                                  "content"
-                                                                             ]
+                                                                             ],
+                                                                    "description":  "catalog 建立目录，content 分批读取内容。"
                                                                 },
                                                "kind_filter":  {
                                                                    "type":  "string",
@@ -3628,7 +3767,7 @@
     },
     {
         "name":  "tia_online_connect",
-        "description":  "连接普通 PLCSIM 的 S7ONLINE 或实体/Advanced 的 S7 TCP。默认只读；绝对地址仅支持标准 DB。simulation 分类必须由操作者确认。",
+        "description":  "连接普通 PLCSIM 的 S7ONLINE 或实体/Advanced 的 S7 TCP。默认只读；支持标准 DB 和 I/Q/M 绝对地址只读。无默认点表时可凭明确 IP 和通信方式只读绝对地址。simulation 分类必须由操作者确认。",
         "inputSchema":  {
                             "type":  "object",
                             "properties":  {
@@ -3637,38 +3776,48 @@
                                                                  "enum":  [
                                                                               "s7online",
                                                                               "s7tcp"
-                                                                          ]
+                                                                          ],
+                                                                 "description":  "按实际目标选用 s7online 或 s7tcp。"
                                                              },
                                                "ip":  {
-                                                          "type":  "string"
+                                                          "type":  "string",
+                                                          "description":  "经核对的目标 IPv4 地址。"
                                                       },
                                                "port":  {
-                                                            "type":  "integer"
+                                                            "type":  "integer",
+                                                            "description":  "目标 TCP 端口。"
                                                         },
                                                "rack":  {
-                                                            "type":  "integer"
+                                                            "type":  "integer",
+                                                            "description":  "目标 CPU 机架号。"
                                                         },
                                                "slot":  {
-                                                            "type":  "integer"
+                                                            "type":  "integer",
+                                                            "description":  "目标 CPU 槽位号。"
                                                         },
                                                "timeout_ms":  {
-                                                                  "type":  "integer"
+                                                                  "type":  "integer",
+                                                                  "description":  "通信超时，毫秒。"
                                                               },
                                                "profile_path":  {
-                                                                    "type":  "string"
+                                                                    "type":  "string",
+                                                                    "description":  "本机在线点表配置文件路径。"
                                                                 },
                                                "target_mode":  {
                                                                    "type":  "string",
                                                                    "enum":  [
                                                                                 "simulation",
                                                                                 "hardware"
-                                                                            ]
+                                                                            ],
+                                                                   "description":  "区分真实设备与仿真目标，不能仅按地址推定。"
                                                                },
                                                "enable_simulation_writes":  {
-                                                                                "type":  "boolean"
+                                                                                "type":  "boolean",
+                                                                                "description":  "仅在明确授权的仿真目标启用受限测试写入。"
                                                                             },
                                                "confirm_simulation_target":  {
-                                                                                 "type":  "boolean"
+                                                                                 "type":  "boolean",
+                                                                                 "description":  "操作者已核实仿真目标时才可确认。"
                                                                              }
                                            },
                             "required":  [
@@ -3702,8 +3851,81 @@
                         }
     },
     {
+        "name":  "tia_online_diagnose",
+        "description":  "将指定工程的块缓存与已连接只读会话的变量采样并列返回。先查 tia_online_status。不会连接、编译或切换模式，未验证 CPU 与快照同版。",
+        "inputSchema":  {
+                            "type":  "object",
+                            "properties":  {
+                                               "session_id":  {
+                                                                  "type":  "string",
+                                                                  "description":  "在线状态返回的当前会话标识。"
+                                                              },
+                                               "expected_target":  {
+                                                                       "type":  "string",
+                                                                       "description":  "与在线会话核对的目标。"
+                                                                   },
+                                               "project_path":  {
+                                                                    "type":  "string",
+                                                                    "description":  "索引所绑定工程的本机完整路径。"
+                                                                },
+                                               "plc_name":  {
+                                                                "type":  "string",
+                                                                "description":  "索引中 PLC 完整路径"
+                                                            },
+                                               "group_path":  {
+                                                                  "type":  "string",
+                                                                  "description":  "程序块组相对路径，根组为 /。"
+                                                              },
+                                               "unit_name":  {
+                                                                 "type":  "string",
+                                                                 "description":  "V21 软件单元名称，区分同名对象。"
+                                                             },
+                                               "block_names":  {
+                                                                   "type":  "array",
+                                                                   "minItems":  1,
+                                                                   "maxItems":  8,
+                                                                   "items":  {
+                                                                                 "type":  "string"
+                                                                             },
+                                                                   "description":  "联合诊断的缓存块名，最多 8 个。"
+                                                               },
+                                               "names":  {
+                                                             "type":  "array",
+                                                             "minItems":  1,
+                                                             "maxItems":  128,
+                                                             "items":  {
+                                                                           "type":  "string"
+                                                                       },
+                                                             "description":  "采样的变量名或接口支持的绝对地址列表。"
+                                                         },
+                                               "network_offset":  {
+                                                                      "type":  "integer",
+                                                                      "description":  "从 0 开始，续读用 next_network_offset。"
+                                                                  },
+                                               "network_limit":  {
+                                                                     "type":  "integer",
+                                                                     "description":  "每块每页网络数，1–20，默认 5。"
+                                                                 }
+                                           },
+                            "required":  [
+                                             "session_id",
+                                             "expected_target",
+                                             "project_path",
+                                             "plc_name",
+                                             "block_names",
+                                             "names"
+                                         ],
+                            "additionalProperties":  false
+                        },
+        "annotations":  {
+                            "readOnlyHint":  true,
+                            "destructiveHint":  false,
+                            "openWorldHint":  false
+                        }
+    },
+    {
         "name":  "tia_online_read",
-        "description":  "批量读取 profile 变量名或标准 DB 绝对地址；返回质量和采样时间，多组数据不是同一扫描快照。",
+        "description":  "只读变量名、标准 DB 和 I/Q/M（如 %IW44、I45.1、Q224.2、MW0）。Word 附十六进制和低位在前的位值。分组非原子。",
         "inputSchema":  {
                             "type":  "object",
                             "properties":  {
@@ -3713,7 +3935,8 @@
                                                              "maxItems":  128,
                                                              "items":  {
                                                                            "type":  "string"
-                                                                       }
+                                                                       },
+                                                             "description":  "采样的变量名或接口支持的绝对地址列表。"
                                                          }
                                            },
                             "required":  [
@@ -3753,16 +3976,20 @@
                             "type":  "object",
                             "properties":  {
                                                "name":  {
-                                                            "type":  "string"
+                                                            "type":  "string",
+                                                            "description":  "已授权的仿真测试点名。"
                                                         },
                                                "value":  {
-                                                             "type":  "boolean"
+                                                             "type":  "boolean",
+                                                             "description":  "与测试点类型一致的设定值。"
                                                          },
                                                "confirm":  {
-                                                               "type":  "boolean"
+                                                               "type":  "boolean",
+                                                               "description":  "仅在明确授权后确认本次测试写入。"
                                                            },
                                                "lease_seconds":  {
-                                                                     "type":  "integer"
+                                                                     "type":  "integer",
+                                                                     "description":  "测试写入的有效时长，秒。"
                                                                  }
                                            },
                             "required":  [
@@ -3785,7 +4012,8 @@
                             "type":  "object",
                             "properties":  {
                                                "limit":  {
-                                                             "type":  "integer"
+                                                             "type":  "integer",
+                                                             "description":  "单页条目上限。"
                                                          }
                                            },
                             "required":  [
@@ -3811,13 +4039,16 @@
                                                              "maxItems":  128,
                                                              "items":  {
                                                                            "type":  "string"
-                                                                       }
+                                                                       },
+                                                             "description":  "采样的变量名或接口支持的绝对地址列表。"
                                                          },
                                                "interval_ms":  {
-                                                                   "type":  "integer"
+                                                                   "type":  "integer",
+                                                                   "description":  "采样周期，毫秒。"
                                                                },
                                                "duration_seconds":  {
-                                                                        "type":  "integer"
+                                                                        "type":  "integer",
+                                                                        "description":  "持续采样时长，秒。"
                                                                     }
                                            },
                             "required":  [
@@ -3838,7 +4069,8 @@
                             "type":  "object",
                             "properties":  {
                                                "limit":  {
-                                                             "type":  "integer"
+                                                             "type":  "integer",
+                                                             "description":  "单页条目上限。"
                                                          }
                                            },
                             "required":  [
@@ -3868,6 +4100,115 @@
         "annotations":  {
                             "readOnlyHint":  false,
                             "destructiveHint":  false,
+                            "openWorldHint":  false
+                        }
+    },
+    {
+        "name":  "tia_find_tools",
+        "description":  "按中文用途、英文名称或模块检索全目录，支持版本筛选。返回可代理标志及下一页位置。",
+        "inputSchema":  {
+                            "type":  "object",
+                            "properties":  {
+                                               "query":  {
+                                                             "type":  "string",
+                                                             "description":  "例如 报警、梯形图、tag table。空值列出目录。"
+                                                         },
+                                               "offset":  {
+                                                              "type":  "integer",
+                                                              "minimum":  0,
+                                                              "description":  "从 0 开始，续页用 next_offset。"
+                                                          },
+                                               "limit":  {
+                                                             "type":  "integer",
+                                                             "minimum":  1,
+                                                             "maximum":  30,
+                                                             "description":  "默认 10，最多 30。"
+                                                         },
+                                               "portal_version":  {
+                                                                      "type":  "string",
+                                                                      "description":  "可选 V16–V21。"
+                                                                  },
+                                               "project_path":  {
+                                                                    "type":  "string",
+                                                                    "description":  "按 .apXX / .alsXX 选择版本。查目录无需打开工程。"
+                                                                }
+                                           },
+                            "required":  [
+
+                                         ],
+                            "additionalProperties":  false
+                        },
+        "annotations":  {
+                            "readOnlyHint":  true,
+                            "destructiveHint":  false,
+                            "idempotentHint":  true,
+                            "openWorldHint":  false
+                        }
+    },
+    {
+        "name":  "tia_get_tool_usage",
+        "description":  "查询指定工具的用法、必填参数、版本差异和调用方式。不会执行该工具。",
+        "inputSchema":  {
+                            "type":  "object",
+                            "properties":  {
+                                               "tool_name":  {
+                                                                 "type":  "string",
+                                                                 "description":  "tia_find_tools 返回的完整工具名。"
+                                                             },
+                                               "portal_version":  {
+                                                                      "type":  "string",
+                                                                      "description":  "可选 V16–V21。"
+                                                                  },
+                                               "project_path":  {
+                                                                    "type":  "string",
+                                                                    "description":  "按 .apXX / .alsXX 选择版本。查目录无需打开工程。"
+                                                                }
+                                           },
+                            "required":  [
+                                             "tool_name"
+                                         ],
+                            "additionalProperties":  false
+                        },
+        "annotations":  {
+                            "readOnlyHint":  true,
+                            "destructiveHint":  false,
+                            "idempotentHint":  true,
+                            "openWorldHint":  false
+                        }
+    },
+    {
+        "name":  "tia_call_readonly_tool",
+        "description":  "仅代理获准的只读查询。调用前核对 can_proxy 和版本，禁止嵌套、写入、在线操作或编译。",
+        "inputSchema":  {
+                            "type":  "object",
+                            "properties":  {
+                                               "tool_name":  {
+                                                                 "type":  "string",
+                                                                 "description":  "can_proxy=true 的工具名。"
+                                                             },
+                                               "arguments":  {
+                                                                 "type":  "object",
+                                                                 "description":  "按该版本工具的 inputSchema 传参。"
+                                                             },
+                                               "portal_version":  {
+                                                                      "type":  "string",
+                                                                      "description":  "可选 V16–V21。"
+                                                                  },
+                                               "project_path":  {
+                                                                    "type":  "string",
+                                                                    "description":  "按 .apXX / .alsXX 选择版本。查目录无需打开工程。"
+                                                                }
+                                           },
+                            "required":  [
+                                             "tool_name",
+                                             "arguments"
+                                         ],
+                            "additionalProperties":  false
+                        },
+        "annotations":  {
+                            "readOnlyHint":  true,
+                            "destructiveHint":  false,
+                            "idempotentHint":  true,
                             "openWorldHint":  false
                         }
     }

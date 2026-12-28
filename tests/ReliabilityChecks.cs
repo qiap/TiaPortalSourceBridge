@@ -40,6 +40,9 @@ internal static class ReliabilityChecks
             Check(!guard.Verify(a, "Other/CPU", token), "reject same CPU name in another station");
             Check(!guard.Verify(a, "Station/CPU", ""), "reject missing snapshot");
             Check(!new ActionTarget().Verify(a, "Station/CPU", token), "reject previous server snapshot");
+            string deepBackup = BackupRecord.Write(root,new string('x',250),"<long/>",a,"Station/CPU","Group","FC","Long");
+            Check(Path.GetFileNameWithoutExtension(deepBackup).Length==32 &&
+                BackupRecord.Read(deepBackup,"<long/>",a,"Station/CPU").Name=="Long","short backup retains verified identity and sidecar");
             string backup = BackupRecord.Write(root, "block", "<xml/>", a, "Station/CPU", "Group", "Block", "A");
             Check(BackupRecord.Read(backup, "<xml/>", a, "Station/CPU").GroupPath == "Group", "restore original group");
             Reject(() => BackupRecord.Read(backup, "changed", a, "Station/CPU"), "reject altered backup");

@@ -49,7 +49,9 @@ internal static class S7SessionChecks
         if (pidFile != null)
         {
             File.WriteAllText(pidFile, Process.GetCurrentProcess().Id.ToString());
-            Console.ReadLine(); Console.WriteLine("{\"ok\":true,\"value\":true}");
+            string connect = Console.ReadLine();
+            if (connect == null || !connect.Contains("\"timeout_ms\":1000")) return;
+            Console.WriteLine("{\"ok\":true,\"value\":true}");
             Console.ReadLine(); Thread.Sleep(20000);
             return;
         }

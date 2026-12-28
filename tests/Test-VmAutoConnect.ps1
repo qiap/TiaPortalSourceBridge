@@ -6,11 +6,11 @@ function Check($Condition, $Message) { if (-not $Condition) { throw $Message }; 
 $testRoot = Join-Path $env:TEMP ('tia-vm-auto-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($testRoot) | Out-Null
 $access = Join-Path $testRoot 'vm-access'
-$identity = [pscustomobject]@{hostComputer=$env:COMPUTERNAME; identityFile=(Join-Path $testRoot 'test-key'); fingerprint='SHA256:test-pair'}
+$identity = [pscustomobject]@{hostComputer=$env:COMPUTERNAME; identityFile=(Join-Path $testRoot '测试密钥-fixture'); fingerprint='SHA256:test-pair'}
 [IO.File]::WriteAllText($identity.identityFile, 'fixture-not-a-private-key')
 Write-VmJson (Join-Path $access 'host-identity.json') $identity
 $loaded = Initialize-VmHostIdentity $testRoot
-Check ($loaded.identityFile -eq $identity.identityFile) 'Existing host identity must be reused without regenerating keys'
+Check ($loaded.identityFile -ceq $identity.identityFile) 'Existing host identity must be reused without regenerating keys'
 $endpoint = @{schema=1;vmComputer='fixture-vm';user='admin';addresses=@('192.0.2.1','192.0.2.2');sshPort=22;remotePort=18980;pairedFingerprint=$identity.fingerprint;hostKeys=@('ssh-ed25519 AAAATEST');toolDir='\\vmware-host\Shared Folders\WORK\TiaPortalSourceBridge';executable='\\vmware-host\Shared Folders\WORK\TiaPortalSourceBridge\bin\TiaPortalSourceBridge.exe'}
 Write-VmJson (Join-Path $access 'vm-endpoint.json') $endpoint
 function Test-VmTcp([string]$Address, [int]$Port) { return $Address -eq '192.0.2.2' }
@@ -55,11 +55,11 @@ Write-VmJson (Join-Path $restartRoot 'vm-access\vm-endpoint.json') @{
 }
 function Save-VmHostPublicKeys { throw [UnauthorizedAccessException]::new('Protected SSH files cannot be read by this normal user.') }
 Publish-VmEndpoint $restartRoot 'C:\Bridge\bridge.exe' 18980 @('192.0.2.10')
-$published=Get-Content (Join-Path $restartRoot 'vm-access\vm-endpoint.json') -Raw | ConvertFrom-Json
+$published=Get-Content (Join-Path $restartRoot 'vm-access\vm-endpoint.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 Check ($published.hostKeys[0] -eq 'ssh-ed25519 AAAARESTART') 'Existing install migrates public keys without protected reads'
 Check (Test-Path (Join-Path $restartRoot 'vm-access\vm-host-public-keys.json')) 'Migration persists normal-user public key cache'
 Publish-VmEndpoint $restartRoot 'C:\Bridge\bridge.exe' 18980 @('192.0.2.11')
-$published=Get-Content (Join-Path $restartRoot 'vm-access\vm-endpoint.json') -Raw | ConvertFrom-Json
+$published=Get-Content (Join-Path $restartRoot 'vm-access\vm-endpoint.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 Check ($published.addresses[0] -eq '192.0.2.11') 'Repeated normal-user restart refreshes IP while retaining public keys'
 $rejected=$false
 try { Get-VmHostPublicKeys $restartRoot 'SHA256:wrong-pair' | Out-Null } catch { $rejected=$true }

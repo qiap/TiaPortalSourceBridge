@@ -89,7 +89,7 @@ namespace TiaPortalSourceBridge.Mcp
                 var failure = ToolResult("操作失败：" + message, true, null);
                 failure["diagnostic"] = ToolTextSummary.Failure(name, args, ex, message);
                 AttachWorkflow(name,args,failure,log);
-                if (log != null) log.Update(ex is TimeoutException ? "unknown" : "failed", message, true);
+                if (log != null) log.Update(ex is TimeoutException || ex is WorkerOutcomeUnknownException ? "unknown" : "failed", message, true);
                 return failure;
             } finally {
                 try { if (operation != null) operation.Dispose(); }

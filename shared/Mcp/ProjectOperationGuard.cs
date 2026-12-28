@@ -135,12 +135,14 @@ namespace TiaPortalSourceBridge.Mcp
                 using (var process = Process.GetCurrentProcess()) row = new Receipt { id = id, operation_id = operation, request_key = requestKey,
                     project = Path.GetFullPath(project), tool = tool, mutation = mutation, state = "running",
                     pid = process.Id, process_start = process.StartTime.ToUniversalTime().Ticks, started = DateTime.UtcNow.ToString("o") };
-                Write(directory, row);
                 foreach (var abandoned in rows.Where(r => !r.mutation && r.state == "running" && OwnerAlive(r) == false))
                     File.Delete(Path.Combine(directory, abandoned.id + ".json"));
                 // Only completed receipts are pruned; unresolved writes are retained.
                 foreach (var old in rows.Where(r => r.state != "running" && r.state != "unknown").OrderByDescending(r => r.updated, StringComparer.Ordinal).Skip(256))
                     File.Delete(Path.Combine(directory, old.id + ".json"));
+                // A stale read receipt uses the same reserved name as the next reader.
+                // Publish last so pruning cannot delete the new row or strand a phantom write.
+                Write(directory, row);
                 return new ProjectOperationGuard(handle, directory, row);
             } catch { handle.Dispose(); throw; }
         }

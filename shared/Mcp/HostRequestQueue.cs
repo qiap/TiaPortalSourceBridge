@@ -82,7 +82,22 @@ namespace TiaPortalSourceBridge.Mcp
         { object value; return map != null && map.TryGetValue(key,out value) ? value : null; }
 
         private static string Error(object id, int code, string message)
-        { return new JavaScriptSerializer().Serialize(new { jsonrpc="2.0", id=id, error=new { code=code, message=message } }); }
+        {
+            return EncodeError(id, new { code=code, message=message }, MaxQueuedChars + 4096);
+        }
+
+        internal static string EncodeError(object id, object error, int limit)
+        {
+            // The serialized id may expand when JSON escapes are added. This also
+            // applies to overload and expiry replies, which run on scheduler threads.
+            try {
+                return new JavaScriptSerializer { MaxJsonLength = limit }.Serialize(
+                    new { jsonrpc="2.0", id=id, error=error });
+            } catch (InvalidOperationException) {
+                return new JavaScriptSerializer().Serialize(new { jsonrpc="2.0", id=(object)null,
+                    error=new { code=-32603, message="错误响应过长，执行结果待核实。" } });
+            }
+        }
 
         // Do not let a long compile make a read expire prematurely or give a stale write more time.
         internal static int QueueBudget(string method, string name, Dictionary<string,object> args)
@@ -92,14 +107,12 @@ namespace TiaPortalSourceBridge.Mcp
         }
         private static string Rejected(object id, bool full, long waitingMs)
         {
-            return new JavaScriptSerializer { MaxJsonLength = MaxQueuedChars }.Serialize(new {
-                jsonrpc="2.0", id=id, error=new {
-                    code=full ? -32001 : -32000,
-                    message=full ? "MCP 请求队列已满，本次请求未执行。请降低并发后重试。" : "排队超时，本次请求未执行。",
-                    data=new { reason=full ? "MCP_QUEUE_FULL" : "MCP_QUEUE_TIMEOUT", executed=false, waited_ms=waitingMs,
-                        max_outstanding=MaxOutstanding, nextStep="请等待在途请求结束，再单独提交被拒绝的请求。不要重发其他请求。" }
-                }
-            });
+            return EncodeError(id, new {
+                code=full ? -32001 : -32000,
+                message=full ? "MCP 请求队列已满，本次请求未执行。请降低并发后重试。" : "排队超时，本次请求未执行。",
+                data=new { reason=full ? "MCP_QUEUE_FULL" : "MCP_QUEUE_TIMEOUT", executed=false, waited_ms=waitingMs,
+                    max_outstanding=MaxOutstanding, nextStep="请等待在途请求结束，再单独提交被拒绝的请求。不要重发其他请求。" }
+            }, MaxQueuedChars + 4096);
         }
 
         internal bool Busy { get { lock (gate) return queue.Count != 0 || active != 0 || clients.Any(c => c.Outstanding != 0); } }
@@ -133,14 +146,31 @@ namespace TiaPortalSourceBridge.Mcp
 
         internal void Stop()
         {
+            NamedPipeServerStream accepting;
+            Client[] closing;
             lock (gate) {
                 if (closed) return;
                 closed = true;
-                if (listener != null) listener.Dispose();
-                foreach (var client in clients.ToArray()) Close(client);
+                accepting = listener;
+                listener = null;
+                closing = clients.ToArray();
+                foreach (var client in closing) Detach(client);
                 Monitor.PulseAll(gate);
             }
+            // Cancel pending OS I/O outside the scheduler lock. A reader or writer
+            // completing during disposal must be able to observe the closed flag.
+            if (accepting != null) accepting.Dispose();
+            foreach (var client in closing) client.Pipe.Dispose();
         }
+
+        private void Detach(Client client)
+        {
+            client.Closed = true;
+            clients.Remove(client);
+            foreach (var job in queue.Where(j => j.Client == client).ToArray()) Remove(job);
+            client.Replies.Clear();
+        }
+
         private void Remove(Job job)
         { queue.Remove(job); queuedChars -= job.Chars; }
 
@@ -148,13 +178,10 @@ namespace TiaPortalSourceBridge.Mcp
         {
             lock (gate) {
                 if (client.Closed) return;
-                client.Closed = true;
-                clients.Remove(client);
-                foreach (var job in queue.Where(j => j.Client == client).ToArray()) Remove(job);
-                client.Replies.Clear();
-                client.Pipe.Dispose();
+                Detach(client);
                 Monitor.PulseAll(gate);
             }
+            client.Pipe.Dispose();
         }
 
         private void Reply(Client client, string text)
@@ -214,14 +241,20 @@ namespace TiaPortalSourceBridge.Mcp
                     object id = Get(request,"id");
                     var args = Get(request,"params") as Dictionary<string,object>;
                     string method = Convert.ToString(Get(request,"method")), name = Convert.ToString(Get(args,"name"));
-                    if (method != "notifications/cancelled" && method.StartsWith("notifications/",StringComparison.Ordinal)) continue;
+                    bool notification = RpcEnvelope.IsNotification(request);
+                    if (request == null) {
+                        // Correlation only. Even with a recoverable id this frame
+                        // must never reach the command dispatcher.
+                        if (!RpcEnvelope.ShouldReplyToRejection(line, out id)) continue;
+                    }
+                    if (notification && method != "notifications/cancelled") continue;
                     bool protocol = protocolReply != null && (method == "ping" || method == "initialize" || method == "tools/list");
                     bool heartbeat = protocol && method == "ping";
                     bool snapshot = !protocol && canReadCache != null && request != null && canReadCache(request);
                     int limit = waitMs > 0 ? waitMs : QueueBudget(method,name,Get(args,"arguments") as Dictionary<string,object>);
                     lock (gate) {
                         if (closed || client.Closed) return;
-                        if (method == "notifications/cancelled") {
+                        if (notification && method == "notifications/cancelled") {
                             object target = Get(args,"requestId");
                             var job = queue.FirstOrDefault(j => j.Client == client && target != null && Equals(j.Id,target));
                             if (job != null) { Remove(job); Reply(client,Error(job.Id,-32800,"请求已在排队阶段取消，尚未执行。")); }
@@ -239,7 +272,7 @@ namespace TiaPortalSourceBridge.Mcp
                             }
                         }
                         client.Outstanding++;
-                        if (request == null) { Reply(client,Error(null,-32700,"无效或过大的 JSON 请求。")); continue; }
+                        if (request == null) { Reply(client,Error(id,-32700,"JSON 请求无效、过大或嵌套过深。")); continue; }
                         if (line.Length > MaxQueuedChars - queuedChars) { Reply(client,Rejected(id,true,0)); continue; }
                         queue.Add(new Job { Client=client, Request=request, Chars=line.Length, Id=id, Background=name=="tia_build_project_index" || name=="tia_list_open_projects",
                             Target=protocol ? Lane.Protocol : snapshot ? Lane.Snapshot : Lane.Engineering, Heartbeat=heartbeat, WaitLimit=limit });

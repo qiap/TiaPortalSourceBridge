@@ -41,7 +41,17 @@ foreach ($path in @('README.md', 'README.en.md')) {
         Check ($link.Groups['tag'].Value -eq $link.Groups['asset'].Value) "$path links an asset from a different release tag."
     }
 }
-foreach ($executable in @($MainExecutable, $V21Executable) | Where-Object { $_ }) {
+# The dashboard launcher and both bundled helpers share the engine's file version.
+$binaries = @(
+    foreach ($engine in @($MainExecutable, $V21Executable) | Where-Object { $_ }) {
+        $engine
+        Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $engine).ProviderPath) 'S7OnlineWorker.exe'
+    }
+    if ($MainExecutable) {
+        Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $MainExecutable).ProviderPath) 'TiaPortalDashboard.exe'
+    }
+)
+foreach ($executable in $binaries) {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $executable).Path)
     Check ($info.FileVersion -eq "$version.0" -and $info.ProductVersion -eq $version) "Built binary version mismatch: $executable ($($info.FileVersion) / $($info.ProductVersion)); expected $version."
 }

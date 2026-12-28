@@ -156,7 +156,14 @@ internal static class CylinderApplyServerChecks
             string path = CylinderWritePipeline.Text(backup, "path"), name = CylinderWritePipeline.Text(backup, "block_name"), content = File.ReadAllText(path);
             Check(content == code[snapshot.cylinderBlocks.Single(b => b.name == name).id] && content.Contains("<StartValue>true</StartValue>"), "instance declaration and start values copied verbatim");
             Check(CylinderWritePipeline.Text(backup, "hash") == XmlBatch.Hash(content) && BackupRecord.Read(path, content, snapshot.project_path, snapshot.plc_name).Name == name, "instance backup hash and restore metadata match");
-            Check(Path.GetFileName(path).Contains("instance-") && !Path.GetFileName(path).Contains(name), "backup filename does not use project-controlled block names");
+            // BackupRecord reserves room for the metadata sidecar. With a long TEMP
+            // path only the opaque id fits. Require the exact form appropriate here.
+            string leaf = Path.GetFileName(path);
+            const string example = "yyyyMMdd-HHmmss-fff-instance-000-0123456789abcdef0123456789abcdef.xml.meta.json";
+            bool compact = Path.Combine(Path.GetDirectoryName(path), example).Length > 259;
+            string pattern = compact ? @"^[a-f0-9]{32}\.xml$" : @"^\d{8}-\d{6}-\d{3}-instance-\d{3}-[a-f0-9]{32}\.xml$";
+            Check(System.Text.RegularExpressions.Regex.IsMatch(leaf, pattern) && !leaf.Contains(name),
+                "backup filename must use safe generated fields and reserve metadata space");
         }
         Check(File.Exists(Path.Combine(root, "block-backups", "cylinder-" + job, "manifest.json")), "instance backup manifest persisted before writes");
         string blocked = Path.Combine(root, "backup-failure"); Directory.CreateDirectory(blocked); File.WriteAllText(Path.Combine(blocked, "block-backups"), "file prevents backup directory");

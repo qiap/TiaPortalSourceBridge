@@ -32,7 +32,7 @@ function Initialize-VmHostIdentity([string]$Root) {
     $access = Join-Path $Root 'vm-access'
     $recordPath = Join-Path $access 'host-identity.json'
     if (Test-Path -LiteralPath $recordPath) {
-        $record = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
+        $record = Get-Content -LiteralPath $recordPath -Encoding UTF8 -Raw | ConvertFrom-Json
         if ($record.hostComputer -ne $env:COMPUTERNAME) { throw 'This shared tool is paired with another host. Use a separate tool folder for another host.' }
         if (-not (Test-Path -LiteralPath $record.identityFile)) { throw 'The paired host private key is missing. Restore the key before reconnecting.' }
         return $record
@@ -88,7 +88,7 @@ function Get-VmHostPublicKeys([string]$Root, [string]$Fingerprint) {
     # for existing installations so a normal restart does not require elevation.
     foreach ($path in @($cachePath, (Join-Path $Root 'vm-access\vm-endpoint.json'))) {
         if (-not (Test-Path -LiteralPath $path)) { continue }
-        $record = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json
+        $record = Get-Content -LiteralPath $path -Encoding UTF8 -Raw -ErrorAction Stop | ConvertFrom-Json
         if ($record.schema -ne 1 -or $record.vmComputer -ne $env:COMPUTERNAME -or
             $record.user -ne $env:USERNAME -or $record.pairedFingerprint -ne $Fingerprint) { continue }
         $keys = @($record.hostKeys)
@@ -106,7 +106,7 @@ function Get-VmHostPublicKeys([string]$Root, [string]$Fingerprint) {
 
 function Publish-VmEndpoint([string]$Root, [string]$Executable, [int]$Port, [string[]]$Addresses) {
     $access = Join-Path $Root 'vm-access'
-    $enrollment = Get-Content -LiteralPath (Join-Path $access 'enrollment.json') -Raw | ConvertFrom-Json
+    $enrollment = Get-Content -LiteralPath (Join-Path $access 'enrollment.json') -Encoding UTF8 -Raw | ConvertFrom-Json
     if ($env:COMPUTERNAME -eq $enrollment.hostComputer) { throw 'Start the VM launcher inside the VM, not on the host.' }
     $keys = @(Get-VmHostPublicKeys $Root $enrollment.fingerprint)
     $record = [ordered]@{
@@ -120,7 +120,7 @@ function Publish-VmEndpoint([string]$Root, [string]$Executable, [int]$Port, [str
 function Resolve-VmEndpoint([string]$Root, $Identity) {
     $path = Join-Path $Root 'vm-access\vm-endpoint.json'
     if (-not (Test-Path -LiteralPath $path)) { throw 'Please start the VM dashboard once inside the VM, then double-click Connect on the host. No parameters are needed.' }
-    $record = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    $record = Get-Content -LiteralPath $path -Encoding UTF8 -Raw | ConvertFrom-Json
     if ($record.schema -ne 1 -or $record.pairedFingerprint -ne $Identity.fingerprint) { throw 'The VM has not authorized this host key yet. Restart the VM dashboard launcher once.' }
     if ($record.vmComputer -eq $env:COMPUTERNAME) { throw 'Use the Connect launcher on the host, not inside the VM.' }
     if ($record.user -notmatch '^[\w.\-]+$') { throw 'Invalid VM user in discovery record.' }

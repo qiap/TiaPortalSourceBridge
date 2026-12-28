@@ -21,7 +21,7 @@ namespace TiaPortalSourceBridge.Mcp
 
         internal static string PipeName
         {
-            get { return "TiaPortalSourceBridge-" + WindowsIdentity.GetCurrent().User.Value.Replace('-', '_'); }
+            get { using (var identity = WindowsIdentity.GetCurrent()) return "TiaPortalSourceBridge-" + identity.User.Value.Replace('-', '_'); }
         }
 
         internal static string PidFile(string toolRoot)
@@ -56,7 +56,9 @@ namespace TiaPortalSourceBridge.Mcp
             {
                 string path = PidFile(toolRoot);
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                string content = Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture)
+                int pid;
+                using (var self = Process.GetCurrentProcess()) pid = self.Id;
+                string content = pid.ToString(CultureInfo.InvariantCulture)
                     + Environment.NewLine + DateTime.UtcNow.ToString("o") + Environment.NewLine;
                 File.WriteAllText(path, content, new UTF8Encoding(false));
                 _pidFilePath = path;
@@ -171,18 +173,27 @@ namespace TiaPortalSourceBridge.Mcp
             }
         }
 
+        internal static void StopAndWait(string configPath, HostControlState actual)
+        {
+            if (actual.state!="running" || !actual.pid.HasValue)
+                throw new InvalidOperationException("无法确认当前配置下可停止的 MCP 服务，请核对实例状态。");
+            using (var process=Process.GetProcessById(actual.pid.Value)) {
+                // A process found by PID has no retained Windows handle. Keep one
+                // open before signalling so ExitCode remains available after exit.
+                if (process.Handle == IntPtr.Zero || process.HasExited)
+                    throw new InvalidOperationException("MCP 服务实例已退出，请重新核对。");
+                DashboardHostControl.Stop(configPath, actual.generation, actual);
+                if (!process.WaitForExit(8000)) throw new TimeoutException("已收到停止请求回执，进程仍在退出中。");
+                if (process.ExitCode!=0) throw new InvalidOperationException("MCP 服务退出码：" + process.ExitCode);
+            }
+        }
+
         internal static int Stop(string configPath)
         {
             try {
                 var actual = DashboardHostControl.Status(configPath);
                 if (actual.state=="stopped") { Console.WriteLine("MCP 服务已停止。"); return 0; }
-                if (actual.state!="running" || !actual.pid.HasValue)
-                    throw new InvalidOperationException("无法确认当前配置下可停止的 MCP 服务，请核对实例状态。");
-                using (var process=Process.GetProcessById(actual.pid.Value)) {
-                    DashboardHostControl.Stop(configPath, actual.generation, actual);
-                    if (!process.WaitForExit(8000)) throw new TimeoutException("已收到停止请求回执，进程仍在退出中。");
-                    if (process.ExitCode!=0) throw new InvalidOperationException("MCP 服务退出码：" + process.ExitCode);
-                }
+                StopAndWait(configPath, actual);
                 Console.WriteLine("MCP 服务已完成退出。"); return 0;
             } catch (Exception ex) { Console.Error.WriteLine("停止 MCP 服务失败：" + ex.Message); return 1; }
         }

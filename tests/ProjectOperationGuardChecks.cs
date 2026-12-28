@@ -60,6 +60,14 @@ internal static class ProjectOperationGuardChecks
         string project = Path.Combine(root, "test.ap17"), operation = Guid.NewGuid().ToString("N");
         try {
             Check(!ProjectOperationGuard.Inspect(project).Busy && !ProjectOperationGuard.Inspect(project).Unresolved, "fresh project idle");
+            string staleDir = ProjectOperationGuard.StorageDirectory(project);
+            Directory.CreateDirectory(staleDir);
+            const string reader = "00000000000000000000000000000001";
+            string stale = Path.Combine(staleDir,reader+".json");
+            File.WriteAllText(stale, new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
+                id=reader, operation_id=operation, project=project, tool="tia_read_block", mutation=false,
+                state="running", pid=int.MaxValue, process_start=1L, started=DateTime.UtcNow.ToString("o")
+            }));
             using (var lease = ProjectOperationGuard.Enter(project, "tia_read_block", operation, false)) {
                 var status = ProjectOperationGuard.Inspect(project);
                 Check(status.Busy && !status.Unresolved && status.ActiveOperationIds.Contains(operation), "active read is busy without unresolved mutation");

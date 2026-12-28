@@ -21,10 +21,18 @@ namespace TiaPortalSourceBridge.Openness
         public static string Write(string root, string label, string xml, string project, string plc,
             string group, string kind, string name, string unitName = null)
         {
+            const string metadataSuffix = ".meta.json";
+            string key = Guid.NewGuid().ToString("N");
+            string prefix = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + "-";
+            string file = prefix + PathTools.SafeName(label) + "-" + key + ".xml";
+            // Reserve the sidecar length before writing either file. A long label must
+            // not create an apparently restorable XML without identity and hash metadata.
+            int available = 259 - Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar).Length - 1 - metadataSuffix.Length;
+            if (file.Length > available) file = key + ".xml";
+            if (file.Length > available)
+                throw new PathTooLongException("备份目录过长，请使用更短的目录。未创建备份。");
             Directory.CreateDirectory(root);
-            string path = Path.Combine(root, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + "-"
-                + PathTools.SafeName(label) + "-" + Guid.NewGuid().ToString("N") + ".xml");
-            File.WriteAllText(path, xml, new UTF8Encoding(false));
+            string path = Path.Combine(root, file);
             var record = new BackupRecord
             {
                 Version = 1, ProjectPath = Path.GetFullPath(project), Plc = plc,
@@ -32,7 +40,9 @@ namespace TiaPortalSourceBridge.Openness
                 CreatedAtUtc = DateTime.UtcNow.ToString("o"), Sha256 = Hash(xml)
             };
             // Both files must be durable before the caller changes the engineering object.
-            File.WriteAllText(path + ".meta.json", new JavaScriptSerializer().Serialize(record), new UTF8Encoding(false));
+            string metadata = new JavaScriptSerializer().Serialize(record);
+            File.WriteAllText(path, xml, new UTF8Encoding(false));
+            File.WriteAllText(path + metadataSuffix, metadata, new UTF8Encoding(false));
             return path;
         }
 

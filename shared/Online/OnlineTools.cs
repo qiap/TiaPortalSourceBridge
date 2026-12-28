@@ -56,14 +56,23 @@ namespace TiaPortalSourceBridge.Online
         }
         private static object Value(Dictionary<string,object> args,string name,object fallback=null){object value;return args.TryGetValue(name,out value)?value:fallback;}
         private static string Text(Dictionary<string,object> args,string name,string fallback=""){return Convert.ToString(Value(args,name,fallback));}
-        private static int Number(Dictionary<string,object> args,string name,int fallback){return Convert.ToInt32(Value(args,name,fallback));}
+        private static int Number(Dictionary<string,object> args,string name,int fallback)
+        {
+            object raw=Value(args,name,fallback);
+            if (!(raw is int) && !(raw is long) && !(raw is short) && !(raw is byte))
+                throw new ArgumentException(name+" must be an integer.");
+            long value=Convert.ToInt64(raw);
+            if (value<int.MinValue || value>int.MaxValue) throw new ArgumentOutOfRangeException(name);
+            return (int)value;
+        }
         private static bool Flag(Dictionary<string,object> args,string name){object value=Value(args,name,false);if(!(value is bool))throw new ArgumentException(name+" must be boolean.");return (bool)value;}
         private static string Stamp(){return DateTime.UtcNow.ToString("o");}
         private static string[] Names(Dictionary<string,object> args)
         {
             var values=Value(args,"names") as IEnumerable;
             if(values==null || values is string)throw new ArgumentException("Expected a list of tag names or DB/I/Q/M addresses.");
-            var result=values.Cast<object>().Select(Convert.ToString).ToArray();
+            var result=values.Cast<object>().Select(x=>x as string).ToArray();
+            if(result.Any(string.IsNullOrWhiteSpace))throw new ArgumentException("Tag names must be non-empty strings.");
             if(result.Length<1||result.Length>128||result.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=result.Length)throw new ArgumentException("Provide 1..128 unique names.");
             return result;
         }
@@ -85,7 +94,7 @@ namespace TiaPortalSourceBridge.Online
         {
             if(name=="tia_online_watch_stop") {StopWatch();lock(gate)return Result("在线记录已停止。",WatchState());}
             if(name=="tia_online_disconnect"){StopWatch();StopLease();lock(gate){Disconnect();return Result("在线连接已关闭；没有停止 CPU 或修改程序。",Status());}}
-            if(name=="tia_online_connect") {StopWatch();StopLease(); lock(gate)return Connect(args);}
+            if(name=="tia_online_connect")return Connect(args);
             lock(gate)
             {
                 if(name=="tia_online_status")return Result("在线通信状态",Status());
@@ -102,30 +111,46 @@ namespace TiaPortalSourceBridge.Online
         }
         private object Connect(Dictionary<string,object> args)
         {
-            Disconnect();
-            string profilePath=Text(args,"profile_path",Path.Combine(root,"profiles","op270.json"));
-            profile=ReadProfile(args,profilePath);
-            ip=Text(args,"ip",profile.Ip); System.Net.IPAddress parsed;
+            string profilePath=Text(args,"profile_path",Path.Combine(root,"profiles",DefaultProfileFile));
+            var profile=ReadProfile(args,profilePath);
+            string ip=Text(args,"ip",profile.Ip); System.Net.IPAddress parsed;
             if(!System.Net.IPAddress.TryParse(ip,out parsed)||parsed.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork)throw new ArgumentException("An explicit IPv4 address is required.");
-            rack=NumberBounded(args,"rack",profile.Rack,0,7);slot=NumberBounded(args,"slot",profile.Slot,0,31);
+            int rack=NumberBounded(args,"rack",profile.Rack,0,7);
+            int slot=NumberBounded(args,"slot",profile.Slot,0,31);
             int timeout=NumberBounded(args,"timeout_ms",10000,1000,30000);
-            targetMode=Text(args,"target_mode","hardware");
+            string targetMode=Text(args,"target_mode","hardware");
             if(targetMode!="hardware"&&targetMode!="simulation")throw new ArgumentException("target_mode must be hardware or simulation.");
-            transportName=Text(args,"transport","s7online");
-            writesEnabled=Flag(args,"enable_simulation_writes");
+            string transportName=Text(args,"transport","s7online");
+            bool writesEnabled=Flag(args,"enable_simulation_writes");
             if(writesEnabled&&(targetMode!="simulation"||!Flag(args,"confirm_simulation_target")))throw new ArgumentException("Simulation writes require target_mode=simulation and confirm_simulation_target=true. Target classification is operator supplied, not automatically proven.");
             // First release deliberately restricts writes to local S7ONLINE simulation test DBs.
             if(writesEnabled&&transportName!="s7online")throw new ArgumentException("TCP connections are read-only in this release.");
-            try
+            if(transportName!="s7online" && transportName!="s7tcp")throw new ArgumentException("transport must be s7online or s7tcp.");
+            int port=NumberBounded(args,"port",102,1,65535);
+            string helper=transportName=="s7online" ? ResolveWorkerPath() : null;
+            if(helper!=null && !File.Exists(helper))throw new FileNotFoundException("Missing S7ONLINE helper.",helper);
+
+            // All input is validated before stopping a healthy session. Never wait on
+            // the watch or lease task while holding its data lock.
+            StopWatch();
+            StopLease();
+            lock(gate)
             {
-                IPduTransport transport;
-                if(transportName=="s7online")transport=new S7OnlineTransport(ResolveWorkerPath(),ip,rack,slot,timeout);
-                else if(transportName=="s7tcp")transport=new S7TcpTransport(ip,NumberBounded(args,"port",102,1,65535),rack,slot,timeout);
-                else throw new ArgumentException("transport must be s7online or s7tcp.");
-                connection=new S7Connection(transport); sessionId=Guid.NewGuid().ToString("N");connectedAt=DateTime.UtcNow;lastRead=DateTime.MinValue;lastError=null;
-                return Result("在线连接和 S7 协议握手成功。请读取已知变量确认地址映射；连接成功不代表变量权限已验证。",Status());
+                Disconnect();
+                try {
+                    IPduTransport transport=helper!=null
+                        ? (IPduTransport)new S7OnlineTransport(helper,ip,rack,slot,timeout)
+                        : new S7TcpTransport(ip,port,rack,slot,timeout);
+                    connection=new S7Connection(transport);
+                    this.profile=profile; this.ip=ip; this.rack=rack; this.slot=slot;
+                    this.transportName=transportName; this.targetMode=targetMode; this.writesEnabled=writesEnabled;
+                    sessionId=Guid.NewGuid().ToString("N"); connectedAt=DateTime.UtcNow;
+                    lastRead=DateTime.MinValue; lastError=null;
+                    events.Clear(); watchId=null; watchFile=null; watchNames=null; samples=changes=0;
+                    return Result("在线连接和 S7 协议握手成功。请读取已知变量确认地址映射；连接成功不代表变量权限已验证。",Status());
+                }
+                catch(Exception ex){lastError=ex.Message;Disconnect();throw;}
             }
-            catch{Disconnect();throw;}
         }
         private string ResolveWorkerPath()
         {
@@ -351,8 +376,8 @@ namespace TiaPortalSourceBridge.Online
         private void AppendEvent(object entry)
         {File.AppendAllText(watchFile,json.Serialize(entry)+Environment.NewLine);events.Enqueue(entry);while(events.Count>500)events.Dequeue();changes++;}
         private object WatchState(){return Map("watch_id",watchId,"running",watchRunning,"samples",samples,"events",changes,"file",watchFile,"names",watchNames,"capture","sampled_changes","may_miss_fast_steps",true);}
-        private object Status(){return Map("connected",connection!=null,"transport",transportName,"target",ip,"rack",rack,"slot",slot,"target_mode_operator_supplied",targetMode,"session_id",sessionId,"connected_at_utc",connection==null?null:connectedAt.ToString("o"),"last_successful_read_utc",lastRead==DateTime.MinValue?null:lastRead.ToString("o"),"simulation_writes_enabled",connection!=null&&writesEnabled,"test_lease_expires_utc",leaseUntil==DateTime.MinValue?null:leaseUntil.ToString("o"),"profile",profile,"last_error",lastError,"watch",WatchState(),"limitations",new[]{"Read standard DB and I/Q/M process data only. Optimized DBs and direct peripherals are not supported.","No forcing, program download, CPU mode control, direct output write, or safety bypass.","Hardware and TCP sessions are read-only.","Target simulation classification requires operator confirmation; not automatically proven."});}
-        private void Disconnect(){readPlans.Clear();if(connection!=null){try{connection.Dispose();}catch{}connection=null;}writesEnabled=false;}
+        private object Status(){bool open=connection!=null && connection.IsOpen;return Map("connected",open,"transport",transportName,"target",ip,"rack",rack,"slot",slot,"target_mode_operator_supplied",targetMode,"session_id",open?sessionId:null,"connected_at_utc",!open?null:connectedAt.ToString("o"),"last_successful_read_utc",lastRead==DateTime.MinValue?null:lastRead.ToString("o"),"simulation_writes_enabled",open&&writesEnabled,"test_lease_expires_utc",leaseUntil==DateTime.MinValue?null:leaseUntil.ToString("o"),"profile",profile,"last_error",lastError,"watch",WatchState(),"limitations",new[]{"Read standard DB and I/Q/M process data only. Optimized DBs and direct peripherals are not supported.","No forcing, program download, CPU mode control, direct output write, or safety bypass.","Hardware and TCP sessions are read-only.","Target simulation classification requires operator confirmation; not automatically proven."});}
+        private void Disconnect(){readPlans.Clear();if(connection!=null){try{connection.Dispose();}catch(Exception ex){lastError=(lastError+" Close: "+ex.Message).Trim();}connection=null;}writesEnabled=false;}
         private void CancelSampling(CancellationTokenSource cancel)
         {
             if (cancel == null) return;
@@ -390,7 +415,7 @@ namespace TiaPortalSourceBridge.Online
                         "names",names,"network_offset",integer,"network_limit",integer),
                     new[]{"session_id","expected_target","project_path","plc_name","block_names","names"},true),
                 Tool("tia_online_read","只读变量名、标准 DB 和 I/Q/M（如 %IW44、I45.1、Q224.2、MW0）。Word 附十六进制和低位在前的位值。分组非原子。",Map("names",names),new[]{"names"},true),
-                Tool("tia_online_graph_status","读取 OP270 GRAPH 步号、HMI工步、模式和启停请求，提供基于快照的诊断提示。",Map(),new string[0],true),
+                Tool("tia_online_graph_status","读取当前 Profile 配置的 GRAPH 步号、HMI工步、模式和启停请求，提供基于快照的诊断提示。",Map(),new string[0],true),
                 Tool("tia_online_write_test","仅修改明确授权的仿真 DB32021 白名单 Bool 字段。enable=TRUE 时建立默认30秒、最多300秒心跳租期，到期关闭测试覆盖。校验签名、审计并回读。实体及 TCP 拒绝写入。",Map("name",str,"value",boolean,"confirm",boolean,"lease_seconds",integer),new[]{"name","value","confirm"},false),
                 Tool("tia_online_trace_read","读取专用 PLC DB32021 工步环形记录（须先安装记录块），验证版本和一致性，报告旧记录覆盖及单次调用内部瞬时步限制。",Map("limit",integer),new string[0],true),
                 Tool("tia_online_watch_start","后台记录指定变量的采样变化（50ms..10s）；快速工步可能遗漏。默认5分钟，最多30分钟。",Map("names",names,"interval_ms",integer,"duration_seconds",integer),new[]{"names"},false),

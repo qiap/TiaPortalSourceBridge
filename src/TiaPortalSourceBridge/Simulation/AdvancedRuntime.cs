@@ -26,7 +26,16 @@ namespace TiaPortalSourceBridge.Simulation
         public string ApiPath { get; private set; }
         internal string ApiVersion { get { return assembly.GetName().Version.ToString(); } }
         internal static string ManagerPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFilesX86), "Siemens", "PLCSIMADV", "Siemens.Simatic.Simulation.Runtime.Manager.exe"); } }
-        internal static bool ManagerRunning { get { return Process.GetProcessesByName("Siemens.Simatic.Simulation.Runtime.Manager").Any() || Process.GetProcessesByName("Siemens.Simatic.Simulation.Runtime.Manager.x64").Any(); } }
+        private static bool ProcessExists(string name)
+        {
+            var processes = Process.GetProcessesByName(name);
+            try { return processes.Length != 0; }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+        internal static bool ManagerRunning
+        {
+            get { return ProcessExists("Siemens.Simatic.Simulation.Runtime.Manager") || ProcessExists("Siemens.Simatic.Simulation.Runtime.Manager.x64"); }
+        }
         internal static string FindApi()
         {
             string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFilesX86), "Siemens", "PLCSIMADV", "API");

@@ -33,7 +33,7 @@ Windows 上从同一个看板或 MCP 入口操作 TIA Portal V16–V21 工程。
 
 普通用户无需下载源码或自行编译，选择一种方式即可：
 
-**[v4.23.0](docs/Release-4.23.0.md)** 改进 MCP 并发排队、只读错误恢复和双引擎白名单检查。工具数量与 10 分钟轮询保持不变。下方为本版发布链接，发布前可从「全部版本」获取已公开的软件。
+**[v4.23.1](docs/Release-4.23.1.md)** 修复大请求回包匹配、迟到写入的状态核对和跨引擎参数差异。看板长任务可停止跟踪并按任务号继续查询。
 
 v4.22.0 在「变更审查与对比」新增 AI 变更审批、LAD 接线差异和离线测试。可用 `tia_test_lad` 对照相同输入下的输出，或用 `tia_get_change_review` 查询审批状态。审批默认关闭。默认完整模式列出 103 个工具，精简模式列出 27 个。看板「MCP 工具字典 → Agent 工具清单」保存后重连客户端。独立指定可用 `mcp-client --profile compact --portal-version V17`。通用配置用 `mcp-client --profile compact`。
 
@@ -43,12 +43,13 @@ v4.17.1 新增可搜索的工具使用说明，涵盖 Openness 权限、Agent �
 
 | 方式 | 下载 | 使用方法 |
 | --- | --- | --- |
-| ZIP 免安装版 | [下载 v4.23.0 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/TiaPortalSourceBridge-4.23.0-Portable.zip) | 完整解压后双击 `WebDashboard.cmd` 或 `LaunchWeb.vbs` |
-| EXE 安装版 | [下载 v4.23.0 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/TiaPortalSourceBridge-4.23.0-Setup.exe) | 运行安装程序，通过桌面或开始菜单打开 |
+| ZIP 免安装版 | [下载 v4.23.1 Portable.zip](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.1/TiaPortalSourceBridge-4.23.1-Portable.zip) | 完整解压后双击 `WebDashboard.cmd` 或 `LaunchWeb.vbs` |
+| EXE 安装版 | [下载 v4.23.1 Setup.exe](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.1/TiaPortalSourceBridge-4.23.1-Setup.exe) | 运行安装程序，通过桌面或开始菜单打开 |
 
 两种方式均包含 V16–V20 共用引擎和 V21 独立引擎、默认配置和运行模板。先在 TIA Portal 中打开工程，再在看板选择工程和 PLC；目标电脑需满足下面的运行环境要求。
 
-[全部版本与发布说明](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.23.0 版本说明](docs/Release-4.23.0.md) · [ZIP / EXE 的 SHA-256](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.0/SHA256SUMS.txt)。
+[全部版本与发布说明](https://github.com/qiap/TiaPortalSourceBridge/releases) · [v4.23.1 版本说明](docs/Release-4.23.1.md) · [ZIP / EXE 的 SHA-256](https://github.com/qiap/TiaPortalSourceBridge/releases/download/v4.23.1/SHA256SUMS.txt)。
+
 
 GitHub 的 **Code → Download ZIP** 和 Release 中自动生成的 **Source code** 是源码压缩包；需要解压即用，请选择上面的 **Portable.zip**。EXE 安装包目前未做代码签名。
 

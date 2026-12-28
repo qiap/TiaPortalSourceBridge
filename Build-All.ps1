@@ -1,6 +1,7 @@
 ﻿param([switch]$NoTrust)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+. (Join-Path $root 'scripts\Build-Assets.ps1')
 $engineRoot = Join-Path $root 'engines\v21'
 $stage = Join-Path $root ('build-support\merged-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -25,11 +26,16 @@ foreach ($edition in @('v21', 'main')) {
         foreach ($file in @('TiaPortalSourceBridge.exe','S7OnlineWorker.exe')) {
             Publish-Exe (Join-Path $stage "$edition\$file") (Join-Path $destination $file)
         }
-        Copy-Item -LiteralPath (Join-Path $destinationRoot 'templates') -Destination $destination -Recurse -Force
+        Copy-BridgeAssetTree -Source (Join-Path $destinationRoot 'templates') -Destination (Join-Path $destination 'templates')
         if ($edition -eq 'main') {
             Publish-Exe (Join-Path $stage 'main\TiaPortalDashboard.exe') (Join-Path $destination 'TiaPortalDashboard.exe')
-            Copy-Item -LiteralPath (Join-Path $root 'web') -Destination $destination -Recurse -Force
+            Copy-BridgeAssetTree -Source (Join-Path $root 'web') -Destination (Join-Path $destination 'web')
         }
+        # Only retire our own old binaries in this output directory. Never walk the workspace.
+        Get-ChildItem -LiteralPath $destination -File -Filter '*.previous-*' | Where-Object {
+            $_.Name -match '^(TiaPortalSourceBridge|TiaPortalDashboard|S7OnlineWorker)\.exe\.previous-[a-f0-9]{32}$' -and
+            -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     }
 }
 $info = New-Object Diagnostics.ProcessStartInfo
@@ -53,7 +59,13 @@ try {
 if (-not $NoTrust) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'TrustThisTool.ps1') -QuietIfNotAdmin
 }
-# Clean build leftovers: staging dirs and renamed old executables (locked ones are skipped; removed on the next build).
-Get-ChildItem -LiteralPath (Join-Path $root 'build-support') -Directory -Filter 'merged-*' -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
-Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.previous-*' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\(_archive)\\' } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+# Do not delete another in-progress build, previous audits or a linked tree.
+$stageRoot = (Resolve-Path -LiteralPath (Join-Path $root 'build-support')).ProviderPath
+$resolvedStage = (Resolve-Path -LiteralPath $stage).ProviderPath
+if ((Split-Path -Parent $resolvedStage) -ne $stageRoot -or (Split-Path -Leaf $resolvedStage) -notmatch '^merged-[a-f0-9]{32}$' -or
+    ((Get-Item -LiteralPath $stageRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Unexpected build staging path.'
+}
+Assert-BridgePayload -Root $resolvedStage
+Remove-Item -LiteralPath $resolvedStage -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output 'Unified V16-V21 build complete. Start from this folder only.'

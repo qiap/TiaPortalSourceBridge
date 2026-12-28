@@ -9,7 +9,7 @@ namespace TiaPortalSourceBridge.Indexing
         // Read-only: never hydrate, export, rebuild or update derived content.
         internal string DiffSource(string owner, string kind, string group, string name, out IndexEntry entry)
         {
-            long stamp = File.GetLastWriteTimeUtc(CatalogFile).Ticks;
+            string stamp = CatalogRevision();
             string dirty = DirtyRevision();
             var candidates = Load().objects.Where(e => e.owner == owner && e.kind == kind && e.group == group && e.name == name).ToArray();
             if (candidates.Length != 1) throw new InvalidOperationException("索引中未找到唯一的同 PLC、类型、组路径及名称对象。请重新读取源码；缺失不表示已删除。");
@@ -25,7 +25,7 @@ namespace TiaPortalSourceBridge.Indexing
                 using (var reader = new StreamReader(stream)) source = reader.ReadToEnd();
             }
             ValidateIndexedSource(source, entry);
-            if (stamp != File.GetLastWriteTimeUtc(CatalogFile).Ticks || dirty != DirtyRevision()) throw new IOException("对比期间源码快照发生变化，请重试。");
+            if (stamp != CatalogRevision() || dirty != DirtyRevision()) throw new IOException("对比期间源码快照发生变化，请重试。");
             return source;
         }
     }

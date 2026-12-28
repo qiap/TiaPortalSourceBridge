@@ -16,9 +16,16 @@ Use the existing TIA Portal Source Bridge runtime to carry out the user's engine
 - Connect with `tia_connect` when required. Pass the full `project_path` on engineering calls that accept it, along with the exact `plc_name`, HMI identity, group path, or software unit scope where applicable. Do not infer a write target from whichever dashboard tab is active.
 - Use the unified entry point for V17 and V21. It routes V21 projects to a separate engine. Do not assume that a tool or simulation feature available in one engine exists in the other.
 
+## Select the matching tool contract
+
+- In compact mode use `tia_find_tools` and `tia_get_tool_usage` with the intended `project_path` or `portal_version`. Check `access`, `can_proxy`, `inputSchema` and version-specific examples. For permitted reads pass `tool_name` and an object in `arguments` to `tia_call_readonly_tool`. Use the full tool list for authorized calls outside the proxy allowlist.
+- Send JSON booleans for command flags. A string such as `"false"` can cause rejection. Send `items` as an array for `tia_import_local_files` and serialize the array as a string only for tools whose schema calls for `items_json`. Send `unit_name` only where offered by the target engine. Stop if the required target scope cannot be represented.
+- When approval is enabled, check the approval result before applying the exact reviewed change. Preserve the operation identifier and signature. An approval alone provides no evidence of execution. Check each item and the read-back result.
+- A merged tool listing combines versions. For `tia_simulation_download`, the V16–V20 route accepts `dry_run` and requires `project_path` and `instance_name`. The V21 route requires `ip` and `confirm` and has no preview. Never replace a requested preview with a download.
+
 ## Online read-only analysis
 
-- When supported, request auto with tia_read_block or tia_read_blocks_batch. Check source_kind, indexed_utc, freshness and item-level errors. An index_cache result is for analysis only. Use explicit live for write baselines. Do not change monitoring mode or retry compilation to obtain a snapshot.
+- When supported, use `read_mode` (default `auto`) with tia_read_block or tia_read_blocks_batch. Check item-level `ok` and `code`, source_kind, indexed_utc and freshness where present. A missing snapshot or a protected block does not establish a transport failure. An index_cache result is for analysis only. Use explicit live for write baselines. Do not change monitoring mode or retry compilation to obtain a snapshot.
 - Use tia_online_status to check the independent read-only session and the approved endpoint. If available, tia_online_diagnose pairs a path-bound snapshot with samples for an explicit session_id and expected_target. Check quality and timestamps separately. Do not infer matching CPU code, same-scan consistency or actuator feedback from a cached source and process-image values.
 
 ## Analyze with bounded context
@@ -50,7 +57,8 @@ For new PLC program logic, use `tia_get_programming_preferences` when available 
 
 Important distinctions:
 
-- Source batch import orders source types by dependency. Existing XML batch import uses the submitted order; do not assume it automatically sorts dependencies or creates new blocks.
+- Both engines group `tia_import_sources_batch` by format in the order UDT, other sources, DB. Within each group the submitted order is preserved. Provide the dependency order yourself, including references between objects in the same group.
+- For `tia_import_blocks_batch` on V16–V20, submit 1–50 existing XML blocks in dependency order. Inspect the top-level XML result, verification and journal for partial writes. V21 accepts up to 200 XML objects in a conditional transaction. It orders types, tag tables, other blocks, DBs and OBs, with the original order inside each group. Check `batch` and its `rolled_back` flag when present. Verify compilation separately. Never infer that a compile error rolled back an import.
 - Classic HMI import defaults to preflight. Actual import requires `dry_run=false` and `confirm=true`. Report unresolved types, bindings, or references rather than removing fields to bypass validation.
 - Tool names are workflow hints, not a frozen catalog. Inspect current required fields, formats, and version restrictions before sending a call.
 
@@ -64,6 +72,9 @@ Important distinctions:
 - A request to edit an offline project does not authorize changes to a physical PLC or CPU state. For online/simulation tasks, verify the actual endpoint and requested operation; do not infer that a target is simulated from a name alone.
 
 ## Verify and recover
+
+- If a response is lost or reports `OUTCOME_UNKNOWN`, reconcile `worker_state`, `pending_tool`, `late_tool`, `late_request_id`, `late_result`, `status_error` and `project_activity` where present. Check the project, tool and operation identity before interpreting a late result. The aggregate `tia_connection_status` call without `project_path` also reports `local_workers` on the unified host for generation and simulation. Inspect the relevant result before reconnecting or disconnecting. An empty worker list cannot establish that a write failed.
+- A JSON-RPC parameter error, a rejected preflight (`request_rejected`), a per-item failure and a lost reply have different recovery paths. Follow `_meta.stages` and `_meta.nextStep` when supplied.
 
 - Inspect both transport errors and the tool result's `isError`, structured status, per-object outcomes, warnings, and verification differences. A successful RPC transport is not proof of successful engineering work.
 - Read back changed objects where supported and inspect compilation diagnostics. Report generated, imported, verified, compiled, saved, and downloaded states separately. Compilation success does not establish runtime correctness.

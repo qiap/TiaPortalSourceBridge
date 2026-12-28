@@ -271,55 +271,66 @@ namespace TiaPortalSourceBridge.Mcp
             PortalRoute.RequireMatch(version,PortalRoute.Requested(target));
         }
 
+        private static void ReadCallParameters(Map parameters, out string name, out Map arguments)
+        {
+            name = Value(parameters,"name") as string;
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("tools/call 需要有效的工具名。");
+            object raw;
+            if (!parameters.TryGetValue("arguments",out raw)) { arguments = new Map(); return; }
+            arguments = raw as Map;
+            if (arguments == null) throw new ArgumentException("arguments 必须是对象，不能以空参数替代。");
+        }
+
+        private static bool BoolArg(Map args, string name, bool defaultValue)
+        {
+            object value;
+            if (!args.TryGetValue(name,out value)) return defaultValue;
+            if (!(value is bool)) throw new ArgumentException(name+" 必须为布尔值 true 或 false。");
+            return (bool)value;
+        }
+
+        // Validate execution controls before entering the operation guard, including
+        // the raw worker path. A malformed preview/confirmation must never change mode.
+        private static readonly string[] ControlFlags = {
+            "dry_run", "confirm", "confirm_simulation_target", "enable_simulation_writes",
+            "require_approval", "complete_screen_confirm", "start_plc", "compile_before_download",
+            "enable_simulation_support", "force", "compile", "run", "create_group_if_missing"
+        };
+
+        private static void CheckControls(Map args)
+        {
+            foreach (var key in ControlFlags) BoolArg(args,key,false);
+            foreach (var key in new[]{"project_path","portal_version","plc_name","unit_name","group_path"})
+                if (args.ContainsKey(key) && !(args[key] is string)) throw new ArgumentException(key+" 必须为字符串。");
+            if (args.ContainsKey("response_mode") && !Equals(args["response_mode"],"full") && !Equals(args["response_mode"],"compact"))
+                throw new ArgumentException("response_mode 必须为 full 或 compact。");
+        }
+
+        // Only the union catalog has both engines' parameters. Resolve the concrete
+        // contract before dispatch. Do not strip a scope or backup parameter silently.
+        private static readonly HashSet<string> EngineFields = new HashSet<string>(StringComparer.Ordinal) {
+            "unit_name", "strip_document_info", "namespace", "sw_import_options",
+            "compile_mode", "create_group_if_missing", "related_blocks_json"
+        };
+
+        private void CheckEngineFields(string name, Map args, string version)
+        {
+            if (version == null || !args.Keys.Any(EngineFields.Contains)) return;
+            var fields = Properties(Lookup(name,version));
+            foreach (var key in args.Keys)
+                if (EngineFields.Contains(key) && !fields.ContainsKey(key))
+                    throw new ArgumentException(version+" 的 "+name+" 不支持参数 "+key+"，请用 tia_get_tool_usage 核对目标版本。");
+        }
+
         private Map AgentDispatch(AgentOptions view,ref string name,ref Map args)
         {
-            if (_projects==null) return ExecuteLoggedTool(name,args);
             try {
-                bool proxy=name==ReadName;
-                if (IsDiscovery(name)) {
-                    string version=PortalRoute.Requested(args);
-                    PortalRoute.RequireMatch(view.Version,version);
-                    version=version??view.Version;
-                    if (name==FindName) {
-                        var hits=Discover(view,version,args);
-                        return ToolResult(_json.Serialize(hits),false,hits);
-                    }
-                    string target=StringArg(args,"tool_name");
-                    if (!proxy) {
-                        var info=Usage(view,version,Lookup(target,version));
-                        return ToolResult(_json.Serialize(info),false,info);
-                    }
-                    var nested=Value(args,"arguments") as Map;
-                    if (nested==null) throw new ArgumentException("arguments 必须是对象。");
-                    var input=new Map(nested);
-                    BindTarget(input,args,version);
-                    version=PortalRoute.Requested(input)??version;
-                    var definition=Lookup(target,version);
-                    CheckProxy(definition,input);
-                    if (version!=null && Properties(definition).ContainsKey("portal_version")) input["portal_version"]=version;
-                    name=target;
-                    args=input;
-                }
-                if (view.Compact && !proxy && !CoreTool(name,view.Version))
-                    throw new ArgumentException("精简模式未列出此工具。请先 tia_find_tools，写入等操作须切换到 full 专用入口。");
-                if (view.Version!=null && !NativeV21) {
-                    PortalRoute.RequireMatch(view.Version,PortalRoute.Requested(args));
-                    var tool=Lookup(name,view.Version);
-                    if (Properties(tool).ContainsKey("portal_version")) args["portal_version"]=view.Version;
-                }
-                if (name=="tia_simulation_start" || name=="tia_simulation_download") {
-                    string version=PortalRoute.Requested(args) ?? view.Version;
-                    if (version!=null) {
-                        if (version=="V21" && name=="tia_simulation_download" && Equals(Value(args,"dry_run"),true))
-                            throw new ArgumentException("V21 暂无下载预检，未执行下载。");
-                        var tool=Lookup(name,version);
-                        foreach (string key in RequiredFields(tool))
-                            if (!args.ContainsKey(key) || string.IsNullOrWhiteSpace(Convert.ToString(args[key])))
-                                throw new ArgumentException(version+" 缺少参数："+key);
-                        foreach (string key in args.Keys)
-                            if (key!="portal_version" && key!="project_path" && !Properties(tool).ContainsKey(key))
-                                throw new ArgumentException(version+" 不支持该仿真参数："+key);
-                    }
+                CheckControls(args);
+                if (_projects == null)
+                    CheckEngineFields(name, args, _workerMajor ?? view.Version);
+                else {
+                    var metadata = PrepareAgentRequest(view, ref name, ref args);
+                    if (metadata != null) return metadata;
                 }
             } catch (Exception e) {
                 var result=ToolResult("工具请求已拒绝："+RootMessage(e),true,null);
@@ -330,6 +341,62 @@ namespace TiaPortalSourceBridge.Mcp
             }
             // Preserve target logging, version routing, snapshot restrictions, and the original write guards.
             return ExecuteLoggedTool(name,args);
+        }
+
+        // Only a rejected preflight is known not to have executed. Never classify an
+        // execution or cleanup failure as a request that is safe to submit again.
+        private Map PrepareAgentRequest(AgentOptions view, ref string name, ref Map args)
+        {
+            bool proxy=name==ReadName;
+            if (IsDiscovery(name)) {
+                string version=PortalRoute.Requested(args);
+                PortalRoute.RequireMatch(view.Version,version);
+                version=version??view.Version;
+                if (name==FindName) {
+                    var hits=Discover(view,version,args);
+                    return ToolResult(_json.Serialize(hits),false,hits);
+                }
+                string target=StringArg(args,"tool_name");
+                if (!proxy) {
+                    var info=Usage(view,version,Lookup(target,version));
+                    return ToolResult(_json.Serialize(info),false,info);
+                }
+                var nested=Value(args,"arguments") as Map;
+                if (nested==null) throw new ArgumentException("arguments 必须是对象。");
+                var input=new Map(nested);
+                BindTarget(input,args,version);
+                version=PortalRoute.Requested(input)??version;
+                var definition=Lookup(target,version);
+                CheckProxy(definition,input);
+                if (version!=null && Properties(definition).ContainsKey("portal_version")) input["portal_version"]=version;
+                name=target;
+                args=input;
+            }
+            if (proxy) CheckControls(args);
+            if (view.Compact && !proxy && !CoreTool(name,view.Version))
+                throw new ArgumentException("精简模式未列出此工具。请先 tia_find_tools，写入等操作须切换到 full 专用入口。");
+            if (view.Version!=null && !NativeV21) {
+                PortalRoute.RequireMatch(view.Version,PortalRoute.Requested(args));
+                var tool=Lookup(name,view.Version);
+                if (Properties(tool).ContainsKey("portal_version")) args["portal_version"]=view.Version;
+            }
+            if (args.Keys.Any(EngineFields.Contains))
+                CheckEngineFields(name,args,PortalRoute.Requested(args) ?? view.Version);
+            if (name=="tia_simulation_start" || name=="tia_simulation_download") {
+                string version=PortalRoute.Requested(args) ?? view.Version;
+                if (version!=null) {
+                    if (version=="V21" && name=="tia_simulation_download" && Equals(Value(args,"dry_run"),true))
+                        throw new ArgumentException("V21 暂无下载预检，未执行下载。");
+                    var tool=Lookup(name,version);
+                    foreach (string key in RequiredFields(tool))
+                        if (!args.ContainsKey(key) || string.IsNullOrWhiteSpace(Convert.ToString(args[key])))
+                            throw new ArgumentException(version+" 缺少参数："+key);
+                    foreach (string key in args.Keys)
+                        if (key!="portal_version" && key!="project_path" && !Properties(tool).ContainsKey(key))
+                            throw new ArgumentException(version+" 不支持该仿真参数："+key);
+                }
+            }
+            return null;
         }
     }
 }

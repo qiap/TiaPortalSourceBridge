@@ -111,6 +111,13 @@ def run(exe, cfg, version, project):
                 assert not status.get("isError"), status
                 info = status["structuredContent"]
                 assert info["connected"] and not info["simulation_writes_enabled"]
+                for invalid in (dict(slot=1.5), dict(rack=True), dict(timeout_ms=999), dict(port=65536),
+                                dict(target_mode="other"), dict(transport="invalid"), dict(enable_simulation_writes=True)):
+                    settings = dict(ip="127.0.0.1", port=listener.getsockname()[1], transport="s7tcp")
+                    settings.update(invalid)
+                    assert rpc("tia_online_connect", **settings)["isError"]
+                    current = rpc("tia_online_status")["structuredContent"]
+                    assert current["connected"] and current["session_id"] == info["session_id"]
                 args = dict(session_id=info["session_id"], expected_target="127.0.0.1",
                             project_path=str(project), plc_name="PLC", group_path="Group",
                             block_names=["Unit"], names=["%IW44", "I45.1", "Q44.0", "MB44", "DB1.DBW44"])
@@ -122,7 +129,8 @@ def run(exe, cfg, version, project):
                 vals = data["sample"]["values"]
                 assert vals["%IW44"]["hex"] == "16#1237" and vals["I45.1"]["value"] is True
                 assert vals["Q44.0"]["value"] is False and vals["MB44"]["value"] == 18
-                assert not rpc("tia_online_disconnect").get("isError")
+                disconnected = rpc("tia_online_disconnect")["structuredContent"]
+                assert not disconnected["connected"] and disconnected["session_id"] is None
             finally:
                 proc.stdin.close()
                 proc.wait(timeout=5)

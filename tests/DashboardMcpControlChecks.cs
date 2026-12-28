@@ -44,7 +44,13 @@ internal static class DashboardMcpControlChecks
                 Console.OutputEncoding=new UTF8Encoding(false);
                 do {
                     int id=(int)request["id"];
-                    string mode=(string)data["reply"];
+                    string mode=data.ContainsKey("reply") ? (string)data["reply"] : "ok";
+                    if(mode=="held-write" || mode=="held-malformed") {
+                        if(!SpinWait.SpinUntil(()=>File.Exists((string)data["release"]),10000))return 8;
+                        Console.WriteLine(mode=="held-write" ? json.Serialize(new{jsonrpc="2.0",id=id,result=new{isError=false}}) : "{bad reply");
+                        Console.Out.Flush();
+                        return SpinWait.SpinUntil(()=>File.Exists((string)data["exit"]),10000) ? 0 : 9;
+                    }
                     if(mode=="quit")return 0;
                     if(mode=="wrong-id")id++;
                     if(mode=="late")Thread.Sleep(700);
@@ -62,7 +68,10 @@ internal static class DashboardMcpControlChecks
             File.WriteAllText((string)data["done"],"completed");
             return 0;
         }
-        if(args.Length>1) return PipeTransport.HostOn(args[1],args[0],null,false);
+        if(args.Length>1) {
+            int code=PipeTransport.HostOn(args[1],args[0],null,false);
+            return code==0 && args.Length==3 && args[2]=="exit-37" ? 37 : code;
+        }
         try { Test(args[0]);Console.WriteLine("PASS: "+count+" MCP control checks, isolated host and pipe.");return 0; }
         catch(Exception ex){Console.Error.WriteLine(ex.Message);return 1;}
     }
@@ -89,7 +98,85 @@ internal static class DashboardMcpControlChecks
     private sealed class IdleInput : TextReader
     {
         internal readonly ManualResetEventSlim Release=new ManualResetEventSlim();
-        public override string ReadLine(){Release.Wait(5000);return null;}
+        internal readonly Queue<string> Lines = new Queue<string>();
+        public override string ReadLine(){if(Lines.Count!=0)return Lines.Dequeue();Release.Wait(5000);return null;}
+    }
+    static void TestRpcEnvelope()
+    {
+        // A header id must be independent of the payload. These tails exceed
+        // JavaScriptSerializer's recursion limit and include misleading nested ids.
+        string nest = new string('[',256) + "{\"id\":\"inner\"}" + new string(']',256);
+        string large = new string('x',2 * 1024 * 1024);
+        string header = "{\"jsonrpc\":\"2.0\",\"id\":73,\"method\":\"tools/call\",\"params\":{";
+        foreach (string value in new[]{"\\u4e2d\\u6587", "notifications", "notifications/initialized"}) {
+            string frame = header + "\"xml\":\"" + large + value + "\",\"deep\":" + nest + "}}";
+            Check(PipeClientRelay.ReplyKey(frame,true)=="73","large escaped or notification-like payload keeps header id");
+        }
+        string reordered = "{\"method\":\"tools/call\",\"params\":{\"id\":9,\"text\":\"escaped \\\" } , [ notifications\",\"deep\":" +
+            nest + "},\"\\u0069d\":\"\\u4e2d\\u6587\"}";
+        Check(PipeClientRelay.ReplyKey(reordered,true)=="s:中文","skip nested keys, quotes and escaped id");
+        Check(PipeClientRelay.ReplyKey("{\"result\":"+nest+",\"id\":17}",false)=="17","deep response before id");
+        Check(PipeClientRelay.ReplyKey("{\"method\":\"notifications/initialized\",\"id\":9}",true)=="9","method name cannot hide an id");
+        Check(PipeClientRelay.ReplyKey("{\"method\":\"custom/event\",\"params\":"+nest+"}",true)==null,"missing top-level id is a notification");
+        Check(PipeClientRelay.ReplyKey("{\"id\":null,\"method\":\"notifications/status\"}",true)=="null","explicit null id is still a request");
+        Check(PipeClientRelay.ReplyKey("{\"method\":\"ping\",\"id\":\"1\"}",true)=="s:1","string id stays distinct");
+        Check(PipeClientRelay.ReplyKey("{\"method\":\"ping\",\"id\":1}",true)=="1","number id stays distinct");
+        Check(PipeClientRelay.ReplyKey("{\"method\":\"notifications/message\"}",false)==null,"server notification needs no pending entry");
+        Check(PipeClientRelay.ReplyKey("{\"method\":\"custom\",\"params\":{\"id\":12}}",true)==null,"nested id cannot create an outstanding request");
+
+        // Use the real host queue with a fake handler. An over-depth request
+        // may be rejected upstream, but must keep its own id and leave ping usable.
+        string name="Envelope-"+Guid.NewGuid().ToString("N");
+        int calls=0;
+        var queue=new HostRequestQueue(name,request=>{
+            Interlocked.Increment(ref calls);
+            return new JavaScriptSerializer().Serialize(new {jsonrpc="2.0",id=request["id"],result=true});
+        });
+        var host=new Thread(queue.Run){IsBackground=true};host.Start();
+        try {
+            using(var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous)){
+                pipe.Connect(3000);
+                string frames=header+"\"text\":\""+large+"\\u4e2d\\u6587 notifications\"}}\n"
+                    + "{\"method\":\"custom/event\",\"params\":{\"id\":1}}\n"
+                    + "{\"id\":74,\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":73}}\n"
+                    + reordered+"\n{\"id\":75,\"method\":\"ping\"}\n";
+                var output=new StringWriter();
+                var run=Task.Run(()=>PipeClientRelay.Run(pipe,new StringReader(frames),output,null,6000));
+                Check(run.Wait(9000),"relay finishes after correlated responses");
+                var lines=output.ToString().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+                Check(lines.Length==4 && calls==3,"notification skipped, over-depth input rejected before dispatch");
+                var json=new JavaScriptSerializer();
+                var ids=new HashSet<string>();
+                foreach (string line in lines) {
+                    var reply=(Dictionary<string,object>)json.DeserializeObject(line);
+                    ids.Add(Convert.ToString(reply["id"]));
+                    if (Equals(reply["id"],"中文")) Check(reply.ContainsKey("error"),"over-depth error is correlated without executing the request");
+                }
+                Check(ids.SetEquals(new[]{"73","74","中文","75"}),"no null-id fallback or dropped subsequent ping");
+            }
+        } finally {queue.Stop();Check(host.Join(5000),"envelope fixture exited");}
+    }
+    static void TestHalfOpenRelay()
+    {
+        string name="RelayDeadline-"+Guid.NewGuid().ToString("N");
+        using(var server=LocalPipeHelper.CreateLocalServerPipe(name,65536,true))
+        using(var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous)){
+            pipe.Connect(3000);server.WaitForConnection();
+            var input=new IdleInput();
+            input.Lines.Enqueue("{\"id\":\"1\",\"method\":\"tools/call\"}");
+            input.Lines.Enqueue("{\"id\":1,\"method\":\"ping\"}");
+            var output=new StringWriter();
+            var run=Task.Run(()=>{try{PipeClientRelay.Run(pipe,input,output,null,700);return false;}
+                catch(IOException e){return e.Message.Contains("未确认");}});
+            try {
+                var reader=new StreamReader(server);
+                for(int i=0;i<2;i++)Check(reader.ReadLineAsync().Wait(2000),"fixture read frame");
+                var heartbeat=Encoding.UTF8.GetBytes("{\"id\":1,\"result\":{}}\n");
+                server.Write(heartbeat,0,heartbeat.Length);server.Flush();
+                Check(run.Wait(2500) && run.Result && output.ToString().Contains("\"id\":1"),
+                    "late numeric ping cannot acknowledge a string id or keep a half-open call alive");
+            } finally { input.Release.Set(); }
+        }
     }
     static void TestMessageFrames()
     {
@@ -109,7 +196,7 @@ internal static class DashboardMcpControlChecks
         var queue=new HostRequestQueue(name,request=>{
             if ((string)request["method"]=="notifications/initialized") return null;
             if ((int)request["id"]==9) Thread.Sleep(750);
-            return "reply:"+request["id"];
+            return "{\"jsonrpc\":\"2.0\",\"id\":"+request["id"]+",\"result\":{}}";
         });
         var host=new Thread(queue.Run){IsBackground=true};host.Start();
         try {
@@ -123,7 +210,7 @@ internal static class DashboardMcpControlChecks
                     pipe.Write(request,0,request.Length);
                     // No trailing ping. Each complete frame has to be handled on its own.
                     var answer=input.ReadLineAsync();
-                    Check(answer.Wait(5000) && answer.Result=="reply:2","standalone pipe frame "+size);
+                    Check(answer.Wait(5000) && answer.Result=="{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}","standalone pipe frame "+size);
                 }
             }
             using(var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous)) {
@@ -131,7 +218,7 @@ internal static class DashboardMcpControlChecks
                 var input=new StringReader("{\"method\":\"notifications/initialized\"}\n{\"id\":8,\"method\":\"ping\"}\n{\"id\":9,\"method\":\"ping\"}\n");
                 var output=new StringWriter();
                 var run=Task.Run(()=>PipeClientRelay.Run(pipe,input,output));
-                Check(run.Wait(5000) && output.ToString()=="reply:8"+Environment.NewLine+"reply:9"+Environment.NewLine,
+                Check(run.Wait(5000) && output.ToString()=="{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{}}"+Environment.NewLine+"{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}"+Environment.NewLine,
                     "stdin EOF waits for slow replies and ignores notifications");
             }
         } finally {queue.Stop();Check(host.Join(5000),"message fixture exited");}
@@ -221,6 +308,11 @@ internal static class DashboardMcpControlChecks
         backoff.Run("V17",true,ok);
         backoff.Run("V17",false,ok);
         Check(attempted==3,"backoff per version and reset on success");
+        var encoder = new JavaScriptSerializer();
+        var oversized = encoder.Deserialize<Dictionary<string,object>>(
+            HostRequestQueue.EncodeError(new string('<', 128), new { code=-32000, message="expired" }, 256));
+        Check(oversized["id"] == null && Equals(((Dictionary<string,object>)oversized["error"])["code"],-32603),
+            "error envelope expansion stays bounded on overload and expiry");
         Check(HostRequestQueue.QueueBudget("tools/call","tia_read_blocks_batch",null)==90000,"read budget");
         Check(HostRequestQueue.QueueBudget("tools/call","tia_compile_plc",null)==30000 &&
               HostRequestQueue.QueueBudget("tools/call","tia_unclassified",null)==30000,"do not lengthen the write queue");
@@ -302,6 +394,40 @@ internal static class DashboardMcpControlChecks
         } finally {release.Set();queue.Stop();Check(host.Join(5000),"burst host shutdown");entered.Dispose();release.Dispose();}
     }
 
+    sealed class FailedProbe : IProjectWorker
+    {
+        public bool IsAlive { get { return true; } }
+        public bool IsBusy { get; private set; }
+        internal int Descriptions;
+        public Dictionary<string, object> Describe()
+        { Descriptions++; return new Dictionary<string,object>{{"worker_state", IsBusy ? "busy_outcome_unknown" : "ready"}}; }
+        public Dictionary<string, object> Call(string tool, Dictionary<string, object> args)
+        {
+            if (tool=="tia_connection_status") { IsBusy=true;throw new TimeoutException("fixture timeout"); }
+            return new Dictionary<string,object>{{"isError",false}};
+        }
+        public void Dispose() {}
+    }
+    static void TestLocalStatus(string root, string config)
+    {
+        var saved = Console.Out;
+        try {
+            using (var server = new McpServer(config)) {
+                var v17 = new FailedProbe();
+                var v21 = new FailedProbe();
+                server.RegisterFixtureWorkers(v17, v21);
+                var scoped = server.FixtureStatus(new Dictionary<string,object> {{"project_path",Path.Combine(root,"fixture.ap17")}});
+                Check(!scoped.ContainsKey("local_workers"), "project status cannot consume unrelated local replies");
+                var one = (Dictionary<string,object>[])server.FixtureStatus(
+                    new Dictionary<string,object> {{"portal_version","V21"}})["local_workers"];
+                Check(one.Length == 1 && Equals(one[0]["portal_version"], "V21"), "filter local replies by version");
+                var both = (Dictionary<string,object>[])server.FixtureStatus(new Dictionary<string,object>())["local_workers"];
+                Check(both.Length == 2 && v17.Descriptions == 1 && v21.Descriptions == 2,
+                    "aggregate status polls each selected local worker once");
+                Check(!v17.IsBusy && !v21.IsBusy, "reconciliation does not issue a new worker call");
+            }
+        } finally { Console.SetOut(saved); }
+    }
     static void TestRouterRecovery(string root,string config)
     {
         string exe=typeof(DashboardMcpControlChecks).Assembly.Location;
@@ -309,14 +435,83 @@ internal static class DashboardMcpControlChecks
         File.WriteAllText(path,"offline routing fixture");
         int created=0;
         Func<string,Dictionary<string,object>> arg=mode=>new Dictionary<string,object>{{"project_path",path},{"reply",mode}};
+        using(var router=new ProjectRouter(identity=>new FailedProbe(),()=>"V17")) {
+            router.Call("tia_connect",arg("ok"));
+            var status=(Dictionary<string,object>)router.Call("tia_connection_status",arg("ok"))["structuredContent"];
+            Check(status["connected"]==null && Equals(status["worker_state"],"busy_outcome_unknown") && status.ContainsKey("status_error"),
+                "report post-probe state instead of stale ready");
+        }
+        ProjectWorker delayed=null;
+        using(var router=new ProjectRouter(identity=>delayed=new ProjectWorker(exe,config,identity,450),()=>"V17")) {
+            try { router.Call("tia_read_block",arg("late"));throw new Exception("timeout expected"); } catch(TimeoutException) {}
+            Check(SpinWait.SpinUntil(()=>!delayed.IsBusy,3000),"response arrived, not reconciled");
+            Denied(()=>router.Call("tia_connect",arg("ok")),"connect consumed late reply");
+            Denied(()=>router.Call("tia_disconnect",arg("ok")),"disconnect discarded late reply");
+            Denied(()=>router.Call("tia_disconnect_all",new Dictionary<string,object>()),"disconnect all discarded late reply");
+            var status=(Dictionary<string,object>)router.Call("tia_connection_status",arg("ok"))["structuredContent"];
+            Check(Equals(status["late_tool"],"tia_read_block") && status["late_result"]!=null,"status returns late reply");
+            router.Call("tia_disconnect",arg("ok"));
+        }
         using(var router=new ProjectRouter(identity=>{created++;return new ProjectWorker(exe,config,identity,3000);},()=>"V17")) {
             try{router.Call("tia_read_block",arg("wrong-id"));throw new Exception("bad frame");}catch(IOException){}
             Check(created==1,"no immediate replay");
             Check(Equals(router.Call("tia_read_block",arg("ok"))["isError"],false)&&created==2,"next read can recover automatically once");
-            try{router.Call("tia_import_block",arg("error"));throw new Exception("unknown write");}catch(IOException){}
+            try{router.Call("tia_import_block",arg("error"));throw new Exception("unknown write");}catch(WorkerOutcomeUnknownException){count++;}
             try{router.Call("tia_read_block",arg("ok"));throw new Exception("ambiguous write allowed to renew");}catch(IOException){}
             Check(created==2,"unknown write requires explicit reconnect");
             Check(Equals(router.Call("tia_connect",arg("ok"))["isError"],false)&&created==3,"explicit reconnect creates one new worker");
+        }
+    }
+    static void TestLateWriteRenewal(string root,string config,bool valid)
+    {
+        string exe=typeof(DashboardMcpControlChecks).Assembly.Location;
+        string path=Path.Combine(root,"late-write.ap17");
+        string release=Path.Combine(root,"reply-"+Guid.NewGuid().ToString("N"));
+        string exit=release+".exit";
+        File.WriteAllText(path,"isolated worker fixture");
+        ProjectWorker original=null;
+        int created=0;
+        Func<string,Dictionary<string,object>> arg=mode=>new Dictionary<string,object>{
+            {"project_path",path},{"reply",mode},{"release",release},{"exit",exit}
+        };
+        using (var router=new ProjectRouter(identity=>{
+            var worker=new ProjectWorker(exe,config,identity,created==0 ? 350 : 3000);
+            if (++created==1) original=worker;
+            return worker;
+        },()=>"V17")) {
+            try {
+                try { router.Call("tia_import_block",arg(valid?"held-write":"held-malformed"));throw new Exception("write should time out"); }
+                catch(TimeoutException) {}
+                File.WriteAllText(release,"release");
+                Check(SpinWait.SpinUntil(()=>!original.IsBusy,5000),"timed-out write received a late reply");
+                Check(!original.CanRenewForRead("tia_read_block",arg("ok")),"cannot skip reconciliation");
+                var status=original.Describe();
+                Check(Equals(status["late_tool"],"tia_import_block"),"late write identity");
+                if (valid) {
+                    Check(Equals(status["worker_state"],"ready") && Equals(((Dictionary<string,object>)status["late_result"])["isError"],false),
+                        "late success parsed");
+                } else {
+                    Check(Equals(status["worker_state"],"faulted") && new JavaScriptSerializer().Serialize(status["late_result"]).Contains("\"outcome_unknown\":true"),
+                        "malformed late write keeps uncertainty");
+                }
+                // Exit only after Describe(), without a subsequent probe that would
+                // incidentally change the worker's mutation flag.
+                File.WriteAllText(exit,"exit");
+                Check(SpinWait.SpinUntil(()=>!original.IsAlive,4000),"fixture exited after late write");
+                Check(!original.CanRenewForRead("tia_import_block",arg("ok")),"never replay writes");
+                Check(original.CanRenewForRead("tia_read_block",arg("ok"))==valid,"renew only a reconciled write");
+                if(valid) {
+                    Check(Equals(router.Call("tia_read_block",arg("ok"))["isError"],false) && created==2,
+                        "independent read replaces the exited worker exactly once");
+                } else {
+                    try { router.Call("tia_read_block",arg("ok")); throw new Exception("uncertain write allowed automatic renewal"); }
+                    catch(IOException) {}
+                    Check(created==1,"unknown outcome prevents automatic renewal");
+                }
+            } finally {
+                File.WriteAllText(release,"release");
+                File.WriteAllText(exit,"exit");
+            }
         }
     }
     static void TestWorkerReplies(string root,string config)
@@ -336,6 +531,17 @@ internal static class DashboardMcpControlChecks
             Check(SpinWait.SpinUntil(()=>!worker.IsBusy,3000),"late response ready");
             var state=worker.Describe();
             Check(Equals(state["worker_state"],"ready")&&Equals(((Dictionary<string,object>)state["late_result"])["isError"],true),"reconcile late read error");
+            Check(Equals(state["request_id"], state["late_request_id"]), "capture the timed-out request id");
+            try { worker.Call("tia_connection_status",arg("late")); throw new Exception("second timeout expected"); }
+            catch(TimeoutException) {}
+            Check(SpinWait.SpinUntil(()=>!worker.IsBusy,3000),"late status probe ready");
+            var after = worker.Describe();
+            Check(Equals(after["late_tool"],"tia_read_block") && Equals(state["late_request_id"],after["late_request_id"])
+                && !Equals(after["request_id"],after["late_request_id"]) && ReferenceEquals(after["late_result"],state["late_result"]),
+                "a delayed probe must not overwrite or relabel a late business result");
+            worker.Call("tia_read_block",arg("ok"));
+            var cleared = worker.Describe();
+            Check(cleared["late_result"]==null && cleared["late_request_id"]==null, "new business operation clears stale evidence");
         }
         foreach(string mode in new[]{"wrong-id","invalid","quit","error"})using(var worker=new ProjectWorker(exe,config,path,3000)){
             try{worker.Call(mode=="error"?"tia_import_block":"tia_read_block",arg(mode));throw new Exception("invalid response accepted");}
@@ -450,18 +656,48 @@ internal static class DashboardMcpControlChecks
         AgentOptions.Default=AgentOptions.Load(config);
     }
 
+    static void TestOtherHostExit(string root, string config, string exe)
+    {
+        string pipe="BridgeExitFixture-"+Guid.NewGuid().ToString("N");
+        var start=new ProcessStartInfo(exe,"\""+config+"\" "+pipe+" exit-37") {
+            UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=root
+        };
+        start.EnvironmentVariables.Remove("TIA_BRIDGE_PARENT_PID");
+        using(var host=Process.Start(start)) {
+            try {
+                HostControlState info=null;
+                Check(SpinWait.SpinUntil(()=>{
+                    info=DashboardHostControl.Status(config,true);
+                    return info.state=="running" && info.pid==host.Id;
+                },5000),"second isolated host ready");
+                string error=null;
+                try { McpHostProcess.StopAndWait(config,info); }
+                catch(InvalidOperationException ex) { error=ex.Message; }
+                Check(host.WaitForExit(5000) && host.ExitCode==37,"fixture returned its nonzero exit code");
+                Check(error!=null && error.Contains("37"),"PID lookup reports the actual nonzero host exit code");
+            } finally {
+                if(!host.HasExited){host.Kill();host.WaitForExit(3000);}
+            }
+        }
+    }
+
     static void Test(string root)
     {
         string config=Path.Combine(root,"config.json"),other=Path.Combine(root,"different.json");
         Directory.CreateDirectory(root);File.WriteAllText(config,"{}");
         LocalFiles(root);
         TestMessageFrames();
+        TestRpcEnvelope();
+        TestHalfOpenRelay();
         TestQueue();
         TestBusyHeartbeat();
         TestBurst();
         TestDiscoveryAndBudgets();
         TestTrust();
+        TestLateWriteRenewal(root,config,true);
+        TestLateWriteRenewal(root,config,false);
         TestWorkerReplies(root,config);
+        TestLocalStatus(root,config);
         TestRouterRecovery(root,config);
         TestWorkerShutdown(root,config,false);
         TestWorkerShutdown(root,config,true);
@@ -519,7 +755,8 @@ internal static class DashboardMcpControlChecks
                             output.WriteLine("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":2}");
                             Check(input.ReadLine().Contains("\"id\":2"),"idle admission resumed after refused stop");
                         }
-                        DashboardHostControl.Stop(config,info.generation,info);
+                        // Exercise the PID lookup used by stop-mcp, not the launcher handle.
+                        McpHostProcess.StopAndWait(config,info);
                         Check(host.WaitForExit(5000) && host.ExitCode==0,"graceful exit with connected idle client");
                     }
                 }
@@ -532,9 +769,29 @@ internal static class DashboardMcpControlChecks
                 if(!host.HasExited){host.Kill();host.WaitForExit(3000);}
             }
         }
+        TestOtherHostExit(root,config,exe);
         Check(HostLifetime.TryEnter(),"admit work");
         Check(!HostLifetime.RequestIdleStop(()=>false),"in-flight engineering request refuses stop");
         HostLifetime.Leave();
         Check(HostLifetime.RequestIdleStop(()=>false) && !HostLifetime.TryEnter(),"stop closes admission atomically");
+    }
+}
+
+// Test-only access in the same assembly. No project or simulation worker is started.
+namespace TiaPortalSourceBridge.Mcp
+{
+    internal sealed partial class McpServer
+    {
+        internal void RegisterFixtureWorkers(IProjectWorker classic, IProjectWorker v21)
+        {
+            _localWorkers.Add("V17", classic);
+            _localWorkers.Add("V21", v21);
+        }
+        internal Dictionary<string,object> FixtureStatus(Dictionary<string,object> args)
+        {
+            var data = new Dictionary<string,object>();
+            AddLocalWorkerStatus(new Dictionary<string,object> {{"structuredContent", data}}, args);
+            return data;
+        }
     }
 }

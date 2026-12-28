@@ -1111,7 +1111,7 @@
           <p id="sourceWriteStatus" role="status"></p><div id="sourceWritePreview" style="max-height:550px;overflow:auto"></div>
           <label><input id="sourceWriteConfirm" type="checkbox">已核对全部变化和参数对应关系，确认写入并保存整个离线工程（含其他未保存修改）</label>
           <p><button id="sourceWriteApply" class="btn btn-primary" disabled>确认写入博途</button></p>
-          <div class="audit-actions"><input id="sourceWriteJobId" placeholder="执行编号，可刷新后继续查询" aria-label="源码执行编号"><button id="sourceWriteCheck" class="btn">查询执行结果</button><button id="sourceWriteRestore" class="btn">核对并预览恢复</button><button id="sourceWriteContinue" class="btn">核对并预览继续</button></div><pre id="sourceWriteResult" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+          <div class="audit-actions"><input id="sourceWriteJobId" placeholder="执行编号，可刷新后继续查询" aria-label="源码执行编号"><button id="sourceWriteStop" class="btn" disabled>停止跟踪并保留任务号</button><button id="sourceWriteCheck" class="btn">按任务号继续查询</button><span class="job-tracking-buttons"><button id="sourceWriteRestore" class="btn">核对并预览恢复</button><button id="sourceWriteContinue" class="btn">核对并预览继续</button></span></div><pre id="sourceWriteResult" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
         </details>
       </section>
       <div class="diff-container">
@@ -2358,8 +2358,11 @@
 
     // Track pages for status only. The service stops through the explicit Exit action.
     const dashboardPageId = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
-    const dashboardClientId = sessionStorage.getItem('tia-dashboard-tab') || dashboardPageId;
-    sessionStorage.setItem('tia-dashboard-tab', dashboardClientId);
+    let dashboardClientId = dashboardPageId;
+    try {
+      dashboardClientId = sessionStorage.getItem('tia-dashboard-tab') || dashboardPageId;
+      sessionStorage.setItem('tia-dashboard-tab', dashboardClientId);
+    } catch (_) { /* Storage is optional. A per-page id still supports heartbeats. */ }
     let dashboardLeaving = false;
     const browserPayload = () => JSON.stringify({client_id: dashboardClientId, page_id: dashboardPageId});
     async function browserHeartbeat() {
@@ -2374,9 +2377,10 @@
     browserHeartbeat();
     function releaseBrowserLease() {
       const payload = new Blob([browserPayload()], {type:'application/json'});
-      if (!navigator.sendBeacon('/api/browser/release', payload)) {
-        fetch('/api/browser/release', {method:'POST', body:payload, keepalive:true}).catch(() => {});
-      }
+      try {
+        if (navigator.sendBeacon && navigator.sendBeacon('/api/browser/release', payload)) return;
+      } catch (_) { /* Some embedded browsers disable beacons. */ }
+      fetch('/api/browser/release', {method:'POST', body:payload, keepalive:true}).catch(() => {});
     }
     window.addEventListener('pagehide', () => {
       dashboardLeaving = true; clearInterval(dashboardTimer);
@@ -2395,6 +2399,7 @@
   </script>
   <script src="/panel-watch.js"></script>
   <script src="/workspace.js"></script>
+  <script src="/job-tracking.js"></script>
   <script src="/workbench-ui.js"></script>
   <script src="/project-compare.js"></script>
   <script src="/logic-patch.js"></script>

@@ -13,7 +13,7 @@ namespace TiaPortalSourceBridge.Indexing
     {
         internal readonly string Root;
         private readonly string projectFile, version, currentProjectPath, projectPathHash;
-        private long catalogStamp;
+        private string catalogStamp;
         private IndexCatalog catalog;
         private readonly Dictionary<string, IndexContent> memory = new Dictionary<string, IndexContent>();
         private readonly Queue<KeyValuePair<string,long>> contentOrder = new Queue<KeyValuePair<string,long>>();
@@ -39,28 +39,64 @@ namespace TiaPortalSourceBridge.Indexing
         { Atomic(path, writer => writer.Write(text)); }
         private static void Atomic(string path, Action<TextWriter> write)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)); string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            // Content names already include a 64-character hash. Appending another
+            // GUID can exceed MAX_PATH even when the final file is perfectly valid.
+            string directory = Path.GetDirectoryName(path);
+            Directory.CreateDirectory(directory);
+            string temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+            bool created = false;
             try
             {
-                using (var writer = new StreamWriter(temp, false, new UTF8Encoding(false), 16384)) write(writer);
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                    created = true;
+                    using (var writer = new StreamWriter(stream, new UTF8Encoding(false), 16384)) write(writer);
+                }
                 if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
+                created = false;
             }
-            finally { if (File.Exists(temp)) File.Delete(temp); }
+            finally { if (created) File.Delete(temp); }
         }
         private static string ReadShared(string path)
         {
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
             using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
         }
+        // Atomic replacement can preserve length and mtime. Identify each publication
+        // from the same open handle. The legacy format and read-only stores need no migration.
+        private string CatalogRevision()
+        {
+            try {
+                using (var stream = new FileStream(CatalogFile, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)) {
+                    FileInfoByHandle info;
+                    if (Environment.OSVersion.Platform == PlatformID.Win32NT &&
+                        GetFileInformationByHandle(stream.SafeFileHandle, out info) && (info.indexLow | info.indexHigh) != 0)
+                        return info.volume + "/" + info.indexHigh + "/" + info.indexLow + "/" +
+                            info.writeHigh + "/" + info.writeLow + "/" + info.sizeHigh + "/" + info.sizeLow;
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                        return Convert.ToBase64String(sha.ComputeHash(stream));
+                }
+            }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct FileInfoByHandle
+        {
+            public uint attributes, createdLow, createdHigh, accessedLow, accessedHigh, writeLow, writeHigh;
+            public uint volume, sizeHigh, sizeLow, links, indexHigh, indexLow;
+        }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, out FileInfoByHandle info);
+
         internal IndexCatalog Load()
         {
             for (int attempt = 0; attempt < 3; attempt++)
             {
-                long stamp = File.GetLastWriteTimeUtc(CatalogFile).Ticks;
-                if (catalog != null && stamp == catalogStamp) return catalog;
+                string stamp = CatalogRevision();
+                if (stamp != null && catalog != null && stamp == catalogStamp) return catalog;
                 if (!Exists) throw new InvalidOperationException("尚未建立工程索引，请调用 tia_build_project_index。");
                 var loaded = IndexJson.Serializer().Deserialize<IndexCatalog>(ReadShared(CatalogFile));
-                if (stamp != File.GetLastWriteTimeUtc(CatalogFile).Ticks) continue;
+                if (stamp != CatalogRevision()) continue;
                 if (loaded == null || loaded.schema != 1 || loaded.objects == null || loaded.project_file != projectFile || !string.Equals(loaded.portal_version, version, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("索引格式或工程标识不匹配，请重新建立目录。");
                 if (!string.IsNullOrEmpty(loaded.project_path_hash) && loaded.project_path_hash != projectPathHash)
@@ -108,7 +144,7 @@ namespace TiaPortalSourceBridge.Indexing
                         writer.Write("]}");
                     });
                 }
-                catalogStamp = File.GetLastWriteTimeUtc(CatalogFile).Ticks;
+                catalogStamp = CatalogRevision();
             }
             catch { catalog = null; checkpointRows = null; throw; }
         }
@@ -168,14 +204,14 @@ namespace TiaPortalSourceBridge.Indexing
         // Scanning TIA and exporting content never hold the filesystem writer lock.
         internal object BuildCatalog(Func<List<string>, List<IndexEntry>> scan, bool forceAllStale = false, bool reconcileOnly = false, bool includeHardware = true, string rebuildKind = "", Func<IndexEntry,bool> replaceScope = null)
         {
-            long beforeScan = Exists ? File.GetLastWriteTimeUtc(CatalogFile).Ticks : 0;
+            string beforeScan = CatalogRevision();
             string dirtyBeforeScan = DirtyRevision();
             var warnings = new List<string>(); var rows = scan(warnings);
             if (replaceScope != null) rows = rows.Where(replaceScope).ToList();
             if (rows.Count > 50000 || rows.Select(e => e.id).Distinct().Count() != rows.Count) throw new InvalidOperationException("工程目录过大或对象身份重复。");
             using (Lock())
             {
-                if ((Exists ? File.GetLastWriteTimeUtc(CatalogFile).Ticks : 0) != beforeScan || DirtyRevision() != dirtyBeforeScan)
+                if (CatalogRevision() != beforeScan || DirtyRevision() != dirtyBeforeScan)
                     throw new InvalidOperationException("目录扫描期间索引发生变化，请重试目录核对。");
                 var old = new Dictionary<string, IndexEntry>();
                 if (Exists) try { old = Load().objects.ToDictionary(e => e.id); }

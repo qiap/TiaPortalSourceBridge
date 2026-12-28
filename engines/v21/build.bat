@@ -46,9 +46,9 @@ if "!MAIN_BUILT!"=="0" (
   if errorlevel 1 exit /b !errorlevel!
 )
 
-if exist "%CSC%" if exist "%ROOT%online-helper\Program.cs" (
-  set "WORKER_SOURCES="%ROOT%online-helper\Program.cs""
-  for %%F in ("%ROOT%online-helper\vendor\*.cs") do (
+if exist "%CSC%" if exist "%ROOT%..\..\online-helper\Program.cs" (
+  set "WORKER_SOURCES="%ROOT%..\..\online-helper\Program.cs""
+  for %%F in ("%ROOT%..\..\online-helper\vendor\*.cs") do (
     set WORKER_SOURCES=!WORKER_SOURCES! "%%F"
   )
   "%CSC%" /nologo /utf8output /codepage:65001 /target:exe /platform:x86 /optimize+ /out:"%OUT%\S7OnlineWorker.exe" /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll !WORKER_SOURCES!

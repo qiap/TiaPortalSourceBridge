@@ -153,11 +153,12 @@ namespace TiaPortalSourceBridge.Mcp
         }
         internal static Dictionary<string,object> Failure(string tool,Dictionary<string,object> args,Exception ex,string message)
         {
-            string code=ex is TimeoutException?"OPERATION_TIMEOUT":ex is ArgumentException?"INVALID_ARGUMENT":
+            string code=ex is TimeoutException?"OPERATION_TIMEOUT":ex is WorkerOutcomeUnknownException?"OUTCOME_UNKNOWN":
+                ex is ArgumentException?"INVALID_ARGUMENT":
                 ex is UnauthorizedAccessException?"ACCESS_DENIED":ex is System.IO.FileNotFoundException?"FILE_NOT_FOUND":"OPERATION_FAILED";
             return new Dictionary<string,object>{{"code",code},{"tool",tool},{"project_path",Get(args,"project_path")},
                 {"message",message},{"exception_type",ex.GetType().FullName},{"automatic_retry",false},
-                {"next_action",ex is TimeoutException?"先查询连接状态及延迟结果，确认实际执行结果后再决定下一步。":"检查目标、原始错误及逐项结果；此分类不推断是否已有部分写入。"}};
+                {"next_action",ex is TimeoutException || ex is WorkerOutcomeUnknownException?"先查询连接状态及延迟结果，确认实际执行结果后再决定下一步。":"检查目标、原始错误及逐项结果；此分类不推断是否已有部分写入。"}};
         }
     }
 }

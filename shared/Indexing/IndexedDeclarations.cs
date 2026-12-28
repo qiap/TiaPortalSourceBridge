@@ -8,7 +8,7 @@ namespace TiaPortalSourceBridge.Indexing
     {
         internal object Declarations(string owner, string id, string hash, int offset)
         {
-            long stamp = File.GetLastWriteTimeUtc(CatalogFile).Ticks;
+            string stamp = CatalogRevision();
             string dirty = DirtyRevision();
             var entry = Load().objects.SingleOrDefault(e => e.owner == owner && e.id == id &&
                 (e.kind == "plc.type" || e.kind == "plc.tags"));
@@ -21,7 +21,7 @@ namespace TiaPortalSourceBridge.Indexing
             int total = declarations.Count();
             if (offset < 0 || offset > total) throw new ArgumentOutOfRangeException("offset");
             var page = declarations.Skip(offset).Take(100).ToArray();
-            if (stamp != File.GetLastWriteTimeUtc(CatalogFile).Ticks || dirty != DirtyRevision())
+            if (stamp != CatalogRevision() || dirty != DirtyRevision())
                 throw new IOException("读取期间索引发生变化，请重新检索。");
             return new {entry.name,entry.kind,entry.indexed_utc,source="index_cache",total,offset,items=page};
         }

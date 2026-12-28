@@ -31,6 +31,22 @@ const code = fs.readFileSync(path.join(__dirname,'../web/dashboard-requests.js')
     opts.signal.addEventListener('abort',() => {clearTimeout(wake);reject(opts.signal.reason);},{once:true});
   });
   await assert.rejects(window.fetch('/api/tools',{signal:new AbortController().signal,bridgeTimeout:10}));
+  for (const path of ['/api/status','/api/index/summary']) {
+    let reply;
+    next = () => new Promise(resolve => {reply=resolve;});
+    const obsolete = window.fetch(path);
+    invalidate();
+    const body = new Response('old target');
+    reply(body);
+    await assert.rejects(obsolete,{name:'AbortError'});
+    assert.ok(body.bodyUsed);
+    const before = calls;
+    next = async () => new Response('busy',{status:503});
+    const retry = window.fetch(path);
+    setTimeout(invalidate,10);
+    await assert.rejects(retry,{name:'AbortError'});
+    assert.equal(calls,before+1,'a switch must not trigger a retry on a new target');
+  }
   assert.equal(window.BridgeRequests.stats().pending,0);
   console.log('PASS: 32 simultaneous ordinary reads -> 1 request; independent response bodies, cancellation, target invalidation, transient read retry, no mutation replay.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

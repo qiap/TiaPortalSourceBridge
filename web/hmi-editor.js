@@ -7,24 +7,26 @@
   // Markup is entirely application-owned. All engineering values use textContent.
   panel.innerHTML=`<div class="he-head"><span id="heTarget" class="he-target">等待选择工程</span><span class="he-mode">V17 · 离线页面编辑</span></div>
   <div class="he-toolbar"><button id="heDevices">读取 HMI 设备</button><label>HMI 设备<select id="heHmi" aria-label="HMI 设备"><option value="">先读取设备</option></select></label><button id="heCatalog">读取页面目录</button><label>画面 / 模板<select id="hePage" aria-label="页面"><option value="">先读取页面目录</option></select></label><button id="heRead" class="he-primary">打开页面</button></div>
-  <p id="heStatus" class="he-notice" role="status">选择 V17 工程与 PLC 后，读取 HMI 设备。</p><div id="heProtected" class="he-protected" hidden></div>
+  <div class="he-actions he-tracking"><label>任务号 <input id="heJobId" aria-label="HMI 任务号" placeholder="填写任务号或从执行记录选择"></label><button id="heStop" disabled>停止跟踪并保留任务号</button><button id="heCheck" disabled>按任务号继续查询</button></div>
+<p id="heStatus" class="he-notice" role="status">选择 V17 工程与 PLC 后，读取 HMI 设备。</p><div id="heProtected" class="he-protected" hidden></div>
   <div class="he-workbench" id="heWorkbench"><aside class="he-library">
     <div class="he-panel-head">画面目录 <span id="hePagesCount" class="he-count">0</span></div>
     <input id="heFindPage" class="he-search" type="search" placeholder="搜索画面、模板或路径" aria-label="搜索画面、模板或路径">
     <fieldset id="heTree" aria-label="画面目录"></fieldset>
     <div class="he-panel-head he-list-title">当前画面控件 <span id="heCount" class="he-count">0</span></div><input id="heSearch" class="he-search" placeholder="搜索控件名称或文字" aria-label="搜索控件"><div id="heControls" class="he-control-list"></div></aside><div class="he-stage"><div class="he-stage-tools"><span id="heCanvasTitle">页面预览</span><label>缩放 <select id="heZoom" class="he-zoom" aria-label="预览缩放"><option value="fit">适应窗口</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.5">150%</option></select></label></div><div id="heCanvasWrap" class="he-canvas-wrap"><div class="he-empty"><strong>先打开一个页面</strong>页面结构、文字和控件位置会显示在这里。此预览不会控制 PLC。</div></div><div class="he-caption">布局示意仅显示控件和文字。实际数值、图片、模板叠加和动态效果需在运行环境中核对。</div></div><aside class="he-inspector"><div class="he-panel-head" id="heInspectorTitle">控件属性</div><div id="heProperties" class="he-props"><p class="he-note">点选画布或左侧列表中的控件。</p></div></aside></div>
   <div class="he-actions"><button id="heUndo">撤销</button><button id="heRedo">重做</button><button id="heDiscard">放弃本地修改</button><button id="heQueueAdd">加入批量待办</button><button id="hePreview" class="he-primary">校验并预览修改</button><span id="heDirty" class="he-draft-count">尚未修改</span></div>
-  <section class="he-review"><div id="heQueue"></div><h3>修改核对与写入</h3><div id="heDiff" class="he-diff">没有待写入的修改。</div><label class="he-confirm"><input type="checkbox" id="heConfirm">已核对全部修改，确认此普通页面不含报警视图、诊断视图等不能完整导出的复合控件；同意编译与回读通过后保存整个离线工程。</label><div class="he-actions"><button id="heApply" class="he-primary">写入、编译并保存</button><button id="heCheck">核对最近一次任务</button></div><div id="heResult" class="he-result" role="status"></div></section>
+  <section class="he-review"><div id="heQueue"></div><h3>修改核对与写入</h3><div id="heDiff" class="he-diff">没有待写入的修改。</div><label class="he-confirm"><input type="checkbox" id="heConfirm">已核对全部修改，确认此普通页面不含报警视图、诊断视图等不能完整导出的复合控件；同意编译与回读通过后保存整个离线工程。</label><div class="he-actions"><button id="heApply" class="he-primary">写入、编译并保存</button></div><div id="heResult" class="he-result" role="status"></div></section>
   <details class="he-history"><summary>页面编辑执行记录</summary><button id="heHistoryRefresh">刷新记录</button><div id="heHistory"></div></details>`;
   let queue=[],catalog=[],snapshot=null,selected='',draft=new Map(),undo=[],redo=[],plan=null,busy=false,serial=0,scope='',lastJob=null,svg=null,drag=null;
   const target=()=>({project_path:window.currentStatus?.active_project||window.currentStatus?.project_path||'',plc_name:window.currentStatus?.target_plc||'',target_token:window.currentStatus?.target_token||''});
   const targetKey=()=>JSON.stringify(target()), context=()=>({...target(),hmi_name:$('heHmi').value}),contextKey=()=>JSON.stringify(context());
   const message=(s,error=false)=>{$('heStatus').textContent=s;$('heStatus').dataset.tone=error?'error':'normal';};
+  const tracking=window.BridgeJobTracking.create($('heJobId'),$('heStop'),message);
   const typeLabels={Button:'按钮',TextField:'文字',IOField:'输入输出框',SymbolicIOField:'文本列表框',Circle:'指示灯 / 圆',Ellipse:'椭圆',Rectangle:'矩形',Line:'线条',GraphicIOField:'图片控件',DateTimeField:'日期时间',Group:'控件组'};
   const fieldLabels={Left:'左侧位置 X',Top:'顶部位置 Y',Width:'宽度',Height:'高度',BackColor:'背景颜色 R, G, B',ForeColor:'前景颜色 R, G, B',BorderWidth:'边框宽度',Text:'文字',TextOff:'松开时文字',TextOn:'按下时文字'};
   const fields=()=>snapshot?.model.controls.flatMap(c=>c.fields)||[], field=key=>fields().find(f=>f.key===key), value=f=>draft.has(f.key)?draft.get(f.key):f.value;
   const safeColor=(s,fallback)=>/^\d{1,3},\s*\d{1,3},\s*\d{1,3}$/.test(s||'')&&s.split(',').every(v=>Number(v)<=255)?'rgb('+s+')':fallback;
-  function invalidatePlan(){plan=null;$('heConfirm').checked=false;$('heResult').textContent='';}
+  function invalidatePlan(){if(lastJob)lastJob.done=null;plan=null;$('heConfirm').checked=false;$('heResult').textContent='';}
   // Use the original catalog index as the key, including for duplicate page names.
   let drawnCatalog=null;
   function renderTree(){
@@ -92,7 +94,7 @@
     showDiff();sync();
   }
   function sync(){
-    const t=target();if(scope!==targetKey()){scope=targetKey();queue=[];renderQueue();catalog=[];$('heHmi').replaceChildren(new Option('先读取设备',''));$('hePage').replaceChildren(new Option('先读取页面目录',''));lastJob=null;clearPage();message('工程选择已更新，请重新读取 HMI。');}
+    const t=target();if(scope!==targetKey()){scope=targetKey();tracking.reset();$('heHistory').replaceChildren();queue=[];renderQueue();catalog=[];$('heHmi').replaceChildren(new Option('先读取设备',''));$('hePage').replaceChildren(new Option('先读取页面目录',''));lastJob=null;clearPage();message('工程选择已更新，请重新读取 HMI。');}
     const allowed=/\.ap17$/i.test(t.project_path)&&!!t.target_token&&!!t.plc_name,editable=snapshot&&!snapshot.model.read_only;
     $('heTarget').textContent=(t.project_path.split(/[\\/]/).pop()||'未选择工程')+' · '+(t.plc_name||'未选择 PLC');
     $('heDevices').disabled=busy||!allowed||!!draft.size||!!queue.length;$('heCatalog').disabled=busy||!allowed||!!draft.size||!$('heHmi').value;$('heRead').disabled=busy||!allowed||!!draft.size||!$('hePage').value;
@@ -102,7 +104,7 @@
     $('heTree').title=draft.size?'有未处理的修改，请先加入待办或处理当前草稿。':'';
     markPage();
     $('heQueueAdd').disabled=busy||!editable||!draft.size;$('hePreview').disabled=busy||(!queue.length&&(!editable||!draft.size));$('heApply').disabled=busy||!allowed||!plan||!$('heConfirm').checked; $('heQueue').querySelectorAll('button').forEach(b=>b.disabled=busy);
-    $('heUndo').disabled=busy||!undo.length;$('heRedo').disabled=busy||!redo.length;$('heDiscard').disabled=busy||!draft.size;$('heCheck').disabled=busy||!lastJob;$('heHistoryRefresh').disabled=busy||!allowed;
+    $('heUndo').disabled=busy||!undo.length;$('heRedo').disabled=busy||!redo.length;$('heDiscard').disabled=busy||!draft.size;$('heJobId').readOnly=busy;$('heCheck').disabled=busy||!allowed||!$('heJobId').value.trim();$('heHistoryRefresh').disabled=busy||!allowed;
     $('heWorkbench').setAttribute('aria-busy',String(busy));$('heDirty').textContent=draft.size?draft.size+' 项本地修改':'尚未修改';
     $('heProperties').querySelectorAll('input,select,textarea').forEach(e=>e.disabled=busy||!editable);
   }
@@ -151,20 +153,50 @@
     svg.onpointerup=()=>{const d=drag;drag=null;if(d?.moved){selected=d.key;setDraft([[d.left.key,String(d.nx)],[d.top.key,String(d.ny)]]);}};svg.onpointercancel=()=>{drag=null;canvas();};wrap.replaceChildren(svg);
   }
   function render(){if(!snapshot)return;$('heCount').textContent=snapshot.model.controls.length;$('heCanvasTitle').textContent=snapshot.model.name+' · '+snapshot.model.width+' × '+snapshot.model.height;const list=$('heControls'),q=$('heSearch').value.toLowerCase();list.replaceChildren();for(const c of snapshot.model.controls){if(![c.name,c.text,c.type,typeLabels[c.type],...c.fields.filter(f=>f.kind==='text'||f.kind==='tag').map(value)].join(' ').toLowerCase().includes(q))continue;const b=n('button',c.name,'he-control');b.setAttribute('aria-pressed',String(c.key===selected));b.append(n('small',typeLabels[c.type]||c.type));b.onclick=()=>select(c.key);list.append(b);}if(!list.children.length)list.append(n('p',q?'没有匹配的控件':'当前画面没有可列出的控件。','he-tree-note'));const protectedBox=$('heProtected');protectedBox.hidden=!snapshot.model.read_only;protectedBox.textContent=snapshot.model.reasons.join(' ');canvas();inspector();showDiff();sync();}
-  async function request(action,body,ctx=context()){const r=await fetch('/api/io/hmi-editor/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...ctx,...body})});const data=await r.json();if(!r.ok)throw Error(data.error||'请求失败');return data;}
+  async function request(action,body,ctx=context(),signal){const r=await fetch('/api/io/hmi-editor/'+action,{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...ctx,...body})});const data=await r.json();if(!r.ok)throw Error(data.error||'请求失败');return data;}
   const labels={catalog:'读取目录',read:'读取页面',preview:'校验修改',preview_batch:'校验批量修改',apply:'写入页面'},phases={checking:'核对最新页面与依赖',importing:'备份、导入与初次回读',compiling:'编译 HMI',verifying:'编译后回读核对',saving:'保存工程',completed:'已完成'};
   function showResult(data){const lines=[];if(data.unchanged)lines.push('内容无变化，已跳过导入、编译和保存。');if(data.stage_ms)lines.push('阶段耗时：'+Object.entries(data.stage_ms).filter(([k])=>k!=='completed').map(([k,v])=>(phases[k]||k)+' '+(v/1000).toFixed(1)+' 秒').join(' · '));if(data.error)lines.push(data.error);if(data.import_result)lines.push('导入：成功 '+data.import_result.success_count+' 项，失败 '+data.import_result.failure_count+' 项');if('compiled'in data&&!data.unchanged)lines.push('编译：'+(data.compiled?'已完成，错误 '+data.error_count+'，警告 '+data.warning_count:'未完成'));if('verified'in data)lines.push('回读核对：'+(data.verified?'修改字段一致':'尚未确认'));if('saved'in data&&!data.unchanged)lines.push('工程保存：'+(data.saved?'已保存':'未保存'));for(const item of data.import_result?.items||[]){if(item.backup)lines.push((item.name||'页面')+'备份：'+item.backup);if(item.error)lines.push((item.name||'页面')+'：'+item.error);if(item.may_have_changed)lines.push((item.name||'页面')+'可能已改变，尚未确认恢复。');}for(const issue of data.import_result?.preflight?.issues||[])lines.push('预检查：'+JSON.stringify(issue));for(const diff of data.verification_differences||[])lines.push('回读差异：'+JSON.stringify(diff));if(data.import_result?.native_error)lines.push(data.import_result.native_error);$('heResult').textContent=lines.join('\n');}
-  async function poll(job,valid){
-    for(;;){const result=await request('status',{job_id:job.id},job.context);if(!valid())return null;if(['completed','failed','needs_review','unknown','outcome_unknown','not_started','cancelled'].includes(result.state))return result;const phase=phases[result.state],elapsed=result.data?.phase_started_utc?Math.max(0,Math.round((Date.now()-Date.parse(result.data.phase_started_utc))/1000)):null;message(phase?phase+'，仍在等待'+(elapsed===null?'':' · 本阶段 '+elapsed+' 秒')+'…':(labels[job.action]||'任务')+'进行中，请等待结果…');if(result.data?.stage_ms)showResult(result.data);await new Promise(r=>setTimeout(r,1200));}
+  function progress(job,result){
+    const phase=phases[result.state];
+    const started=Date.parse(result.data?.phase_started_utc);
+    const elapsed=Number.isFinite(started)?' · 本阶段 '+Math.max(0,Math.round((Date.now()-started)/1000))+' 秒':'';
+    message(phase?phase+'，仍在等待'+elapsed+'…':(labels[job.action]||'任务')+'进行中，请等待结果…');
+    if(result.data?.stage_ms)showResult(result.data);
   }
-  async function run(action,body,done){sync();if(busy)return;busy=true;sync();const ticket=++serial,ctx=context(),key=contextKey();const valid=()=>ticket===serial&&key===contextKey();
-    try{message((labels[action]||'操作')+'中…');const accepted=await request(action,body,ctx);lastJob={id:accepted.job_id,context:ctx,action};const result=await poll(lastJob,valid);if(!valid()||!result)return;if(result.state!=='completed'){showResult(result.data||result);throw Error(result.error||result.data?.error||'结果未完整确认，请检查执行记录。');}await done(result.data);}
-    catch(e){if(valid())message(e.message,true);}finally{busy=false;sync();}
+  async function follow(job,valid){
+    const result=await tracking.observe({
+      id:job.id,valid,interval:1200,
+      read:(job_id,signal)=>request('status',{job_id},job.context,signal),
+      progress:r=>progress(job,r)
+    });
+    if(!valid()||!result)return;
+    // Only finish the original UI operation once, and never overwrite a newer draft.
+    const done=job.done;
+    job.done=null;
+    if(result.state!=='completed'){
+      showResult(result.data||result);
+      message(result.error||result.data?.error||'结果未完整确认，请检查执行记录。',true);
+    }else if(done)await done(result.data);
+    else{showResult(result.data||result);message('已取得任务结果。');}
+  }
+  async function run(action,body,done){
+    sync();if(busy)return;
+    busy=true;sync();
+    const ticket=++serial,ctx=context(),key=contextKey();
+    const valid=()=>ticket===serial&&key===contextKey();
+    try{
+      message((labels[action]||'操作')+'中…');
+      const accepted=await request(action,body,ctx);
+      if(!valid())return;
+      lastJob={id:accepted.job_id,context:ctx,action,done};
+      await follow(lastJob,valid);
+    }catch(e){if(valid())message(e.message,true);}
+    finally{busy=false;sync();}
   }
   $('heDevices').onclick=()=>{$('heHmi').value='';catalog=[];$('hePage').replaceChildren(new Option('先读取页面目录',''));clearPage();run('catalog',{},data=>{$('heHmi').replaceChildren(new Option('选择 HMI',''),...(data.hmis||[]).map(v=>new Option(v,v)));message('已读取 HMI 设备，请选择设备。');});};
   $('heCatalog').onclick=()=>run('catalog',{},data=>{catalog=data.objects||[];$('hePage').replaceChildren(new Option('选择页面',''),...catalog.map((p,i)=>new Option((p.kind==='screen_templates'?'模板 · ':'')+(p.group_path?p.group_path+'/':'')+p.name+(p.protected_page?' · 只读':''),String(i))));message('已读取 '+catalog.length+' 个页面与模板。');});
   $('heRead').onclick=()=>{if(draft.size){message('请先写入或放弃本地修改，再重新读取页面。',true);return;}const p=catalog[Number($('hePage').value)];if(!p)return;clearPage();run('read',p,data=>{snapshot=data;render();message(data.model.read_only?'此页面只读，特殊控件不会被覆盖。':'页面已读取。点选控件编辑，拖动调整位置。');});};
-  $('heHmi').onchange=()=>{catalog=[];$('hePage').replaceChildren(new Option('先读取页面目录',''));clearPage();};$('hePage').onchange=()=>{if(draft.size){message('当前页面还有本地修改；可先核对写入，或点击放弃。');}else clearPage();};
+  $('heHmi').onchange=()=>{tracking.reset();lastJob=null;$('heHistory').replaceChildren();catalog=[];$('hePage').replaceChildren(new Option('先读取页面目录',''));clearPage();};$('hePage').onchange=()=>{if(draft.size){message('当前页面还有本地修改；可先核对写入，或点击放弃。');}else clearPage();};
   $('heSearch').oninput=()=>render();$('heZoom').onchange=canvas;$('heConfirm').onchange=sync;
   $('heUndo').onclick=()=>{if(!undo.length)return;redo.push(new Map(draft));draft=undo.pop();invalidatePlan();render();};$('heRedo').onclick=()=>{if(!redo.length)return;undo.push(new Map(draft));draft=redo.pop();invalidatePlan();render();};$('heDiscard').onclick=()=>{undo.push(new Map(draft));draft.clear();redo=[];invalidatePlan();render();};
   const changes=()=>JSON.stringify(Array.from(draft,([key,value])=>({key,value})));
@@ -173,8 +205,20 @@
   $('heQueueAdd').onclick=()=>{try{queue=pendingPages();draft.clear();undo=[];redo=[];clearPage();renderQueue();sync();message('已加入批量待办，可以打开其他页面继续编辑。');}catch(e){message(e.message,true);}};
   $('hePreview').onclick=()=>{let pages;try{pages=pendingPages();}catch(e){message(e.message,true);return;}invalidatePlan();const batch=queue.length>0;run(batch?'preview_batch':'preview',batch?{pages_json:JSON.stringify(pages.map(({snapshot_id,changes_json})=>({snapshot_id,changes_json})))}:{snapshot_id:snapshot.snapshot_id,changes_json:changes()},data=>{plan=data;showDiff(data.differences);message('快照校验通过，请核对全部页面差异；写入前会检查最新工程。');$('heResult').textContent=['方案已准备，尚未写入博途。',...(data.preflight?.warnings||[])].join('\n');sync();});};
   $('heApply').onclick=()=>{sync();if($('heApply').disabled)return;const selectedPlan=plan;plan=null;$('heConfirm').checked=false;run('apply',{id:selectedPlan.id,fingerprint:selectedPlan.fingerprint,confirm:true,complete_screen_confirm:true},data=>{showResult(data);queue=[];renderQueue();snapshot=null;selected='';draft.clear();undo=[];redo=[];canvasPlaceholder();$('heInspectorTitle').textContent='控件属性';$('heProperties').replaceChildren(n('p','写入完成。请重新打开页面，取得新的可编辑快照。','he-note'));message(data.unchanged?'内容无变化，已跳过写入、编译和保存。':'页面已写入、编译、回读并保存。可重新打开查看。');});};
-  $('heCheck').onclick=async()=>{if(!lastJob||busy)return;busy=true;sync();const job=lastJob,ticket=++serial;try{const result=await poll(job,()=>ticket===serial&&targetKey()===JSON.stringify({project_path:job.context.project_path,plc_name:job.context.plc_name,target_token:job.context.target_token}));if(result){showResult(result.data||result);message(result.state==='completed'?'已取得任务结果。':result.error||'任务结果需要核对。',result.state!=='completed');}}catch(e){message(e.message,true);}finally{busy=false;sync();}};
-  $('heHistoryRefresh').onclick=async()=>{const ctx=context(),key=contextKey();try{const result=await request('recent',{},ctx);if(key!==contextKey())return;const box=$('heHistory');box.replaceChildren();for(const row of result.jobs||[]){const div=n('div',null,'he-history-row');div.append(n('span',(labels[row.action]||row.action)+' · '+(row.name||row.hmi_name||'设备目录')+' · '+new Date(row.created_utc).toLocaleString()));const b=n('button','查看结果');b.onclick=()=>{lastJob={id:row.job_id,context:{...ctx,hmi_name:row.hmi_name},action:row.action};sync();$('heCheck').click();};div.append(b);box.append(div);}if(!box.children.length)box.textContent='暂无当前目标的执行记录。';}catch(e){message(e.message,true);}};
+  $('heJobId').oninput=sync;
+  $('heCheck').onclick=async()=>{
+    sync();if($('heCheck').disabled)return;
+    const id=$('heJobId').value.trim();
+    // A history row has a recorded HMI name even if the device list is not open.
+    const job=lastJob?.id===id?lastJob:{id,context:context()};
+    const key=contextKey(),ticket=++serial;
+    const valid=()=>ticket===serial&&key===contextKey();
+    busy=true;sync();message('正在按任务号查询，不会重新提交。');
+    try{await follow(job,valid);}
+    catch(e){if(valid())message(e.message,true);}
+    finally{busy=false;sync();}
+  };
+  $('heHistoryRefresh').onclick=async()=>{const ctx=context(),key=contextKey();try{const result=await request('recent',{},ctx);if(busy||key!==contextKey())return;const box=$('heHistory');box.replaceChildren();for(const row of result.jobs||[]){const div=n('div',null,'he-history-row');div.append(n('span',(labels[row.action]||row.action)+' · '+(row.name||row.hmi_name||'设备目录')+' · '+new Date(row.created_utc).toLocaleString()));const b=n('button','查看结果');b.onclick=()=>{if(busy||key!==contextKey())return;$('heJobId').value=row.job_id;lastJob={id:row.job_id,context:{...ctx,hmi_name:row.hmi_name},action:row.action};sync();$('heCheck').click();};div.append(b);box.append(div);}if(!box.children.length)box.textContent='暂无当前目标的执行记录。';}catch(e){if(!busy&&key===contextKey())message(e.message,true);}};
   new ResizeObserver(()=>{if(snapshot&&!drag)canvas();}).observe($('heCanvasWrap'));
   if(window.BridgeUI)window.BridgeUI.watch('heDevices',sync);else setInterval(sync,750);
   window.addEventListener('bridge-tab-change',e=>{if(e.detail==='hmi-editor'){sync();if(snapshot)canvas();}});sync();

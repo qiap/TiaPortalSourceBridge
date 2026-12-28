@@ -153,3 +153,6 @@
  .he-control-list{max-height:none}
  .he-actions .he-draft-count{margin-left:0}
 }
+#tab-hmi-editor .he-tracking label{display:flex;align-items:center;gap:8px;flex:1 1 330px;max-width:430px;min-width:0}
+#heJobId{flex:1;min-width:0;font-family:var(--font-mono)}
+#heStatus{overflow-wrap:anywhere}

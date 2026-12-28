@@ -26,3 +26,9 @@ nav.nav-tabs .tab-btn svg {width:19px;height:19px;flex:0 0 19px;}.nav-label {min
 .task-state.verified_unsaved,.task-state.preflight_ready {background:var(--ui-134e4a);color:var(--ui-99f6e4);}
 @media(max-width:1100px){nav.nav-tabs .tab-btn{width:auto;flex:0 0 auto;}nav.nav-tabs .nav-group-label{display:none;}}
 @media(max-width:768px){.compare-sides{grid-template-columns:1fr;}.service-menu{margin-left:12px;}.workbench-actions .btn{max-width:100%;white-space:normal;}.workspace-subnav button{padding:10px;}.form-table-wrap{max-width:100%;}}
+/* Keep a 32-character job ID visible and the observation controls together. */
+.workbench-pane .form-grid.job-tracking {display:flex;align-items:end;flex-wrap:wrap;gap:12px}
+.workbench-pane .job-tracking>label {flex:1 1 315px;min-width:0}
+.job-tracking-buttons {display:flex;gap:8px;flex-wrap:wrap;max-width:100%}
+#logicPlanId,#downloadRecordId,#sourceWriteJobId,#heJobId {font-variant-numeric:tabular-nums}
+.source-workspace #sourceWriteJobId {flex-basis:310px;min-width:0}
